@@ -6,6 +6,7 @@ import { Character, HERO_LOOK, bossLook, charactersReady, loadCharacters } from 
 import { makeMonsterStyles, type MonsterStyle } from "./monsters";
 import { Bolts, Particles, Rings } from "./fx";
 import type { Sfx } from "../../audio/sfx";
+import { LAW_BY_ID, type SpellId, type TimeLawId } from "../data/magic";
 
 export interface HudSnapshot {
   hp: number;
@@ -21,6 +22,12 @@ export interface HudSnapshot {
   weapons: { id: string; level: number }[];
   enemies: number;
   fps: number;
+  spells: { id: SpellId; cd: number; max: number }[];
+  combo: { id: SpellId; left: number; window: number } | null;
+  sand: number;
+  law: TimeLawId;
+  laws: TimeLawId[];
+  activeLaw: { id: TimeLawId; left: number; dur: number } | null;
 }
 
 export interface ViewCallbacks {
@@ -73,6 +80,15 @@ export class GameView {
   readonly particles = new Particles();
   private rings = new Rings();
   private bolts = new Bolts();
+  private chains = new Bolts(200, 0x47d7ff, 0xe8fbff);
+  private fireCore: THREE.InstancedMesh;
+  private fireGlow: THREE.InstancedMesh;
+  private zoneMeshes: THREE.Mesh[] = [];
+  private zoneTex: THREE.Texture;
+  private meteorRocks: { mesh: THREE.Mesh; warn: THREE.Mesh; fill: THREE.Mesh; x: number; z: number; delay: number; total: number; on: boolean }[] = [];
+  private clock: THREE.Group;
+  private clockHand: THREE.Mesh;
+  private hitStop = 0;
   private numbers: HTMLDivElement;
   private numPool: { el: HTMLSpanElement; x: number; y: number; z: number; t: number; life: number }[] = [];
   private numNext = 0;
@@ -95,7 +111,9 @@ export class GameView {
   private hitSoundCd = 0;
   private dead = false;
   private disposed = false;
-  private drag: { id: number; x: number; yaw: number } | null = null;
+  private drag: { id: number; x: number; y: number; yaw: number; pitch: number } | null = null;
+  /** 鏡頭俯角（弧度）：上下拖曳可以調 */
+  camPitch = PITCH;
 
   constructor(
     private container: HTMLElement,
@@ -119,6 +137,7 @@ export class GameView {
     // 地圖、燈光、霧
     this.map = buildGraveyard();
     this.scene.add(this.map.group);
+    this.sim.setColliders(this.map.colliders);
     this.scene.background = new THREE.Color(this.map.fogColor);
     this.scene.fog = new THREE.FogExp2(this.map.fogColor, 0.017);
     this.scene.add(new THREE.HemisphereLight(0xa8b0ee, 0x3a3226, 1.7));
@@ -227,7 +246,37 @@ export class GameView {
       m.frustumCulled = false;
       this.scene.add(m);
     }
-    this.scene.add(this.particles.points, this.rings.group, this.bolts.core, this.bolts.glow);
+    this.scene.add(this.particles.points, this.rings.group, this.bolts.core, this.bolts.glow, this.chains.core, this.chains.glow);
+
+    // 火球
+    this.fireCore = new THREE.InstancedMesh(sphere, additive(0xfff0c8), 40);
+    this.fireGlow = new THREE.InstancedMesh(sphere, additive(0xff6a1a, 0.55), 40);
+    for (const m of [this.fireCore, this.fireGlow]) {
+      m.count = 0;
+      m.frustumCulled = false;
+      this.scene.add(m);
+    }
+    this.zoneTex = radialTexture("rgba(255,140,50,0.75)", "rgba(255,60,20,0)");
+
+    // 時間法則的金色時鐘盤
+    this.clock = new THREE.Group();
+    const dialMat = new THREE.MeshBasicMaterial({ color: 0xf3d38f, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const dial = new THREE.Mesh(new THREE.RingGeometry(2.6, 2.75, 64), dialMat);
+    const dial2 = new THREE.Mesh(new THREE.RingGeometry(1.9, 1.96, 64), dialMat);
+    this.clock.add(dial, dial2);
+    for (let i = 0; i < 12; i++) {
+      const tick = new THREE.Mesh(new THREE.PlaneGeometry(0.08, i % 3 === 0 ? 0.55 : 0.3), dialMat);
+      const a = (i / 12) * Math.PI * 2;
+      tick.position.set(Math.sin(a) * 2.35, Math.cos(a) * 2.35, 0);
+      tick.rotation.z = -a;
+      this.clock.add(tick);
+    }
+    this.clockHand = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 1.8), dialMat);
+    this.clockHand.geometry.translate(0, 0.9, 0);
+    this.clock.add(this.clockHand);
+    this.clock.rotation.x = -Math.PI / 2;
+    this.clock.visible = false;
+    this.scene.add(this.clock);
 
     // 傷害數字（HTML 疊在畫面上）
     this.numbers = document.createElement("div");
@@ -245,9 +294,10 @@ export class GameView {
     window.addEventListener("keyup", this.onKeyUp);
     window.addEventListener("blur", this.onBlur);
     renderer.domElement.addEventListener("wheel", this.onWheel, { passive: false });
-    renderer.domElement.addEventListener("pointerdown", this.onPointerDown);
+    container.addEventListener("pointerdown", this.onPointerDown);
     window.addEventListener("pointermove", this.onPointerMove);
     window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerUp);
     renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
 
     this.resizeObs = new ResizeObserver(() => this.resize());
@@ -264,6 +314,18 @@ export class GameView {
     this.stick.y = y;
   }
 
+  castSpell(id: SpellId): void {
+    if (!this.paused) this.sim.castSpell(id);
+  }
+
+  castLaw(): void {
+    if (!this.paused) this.sim.castLaw();
+  }
+
+  cycleLaw(): void {
+    this.sim.cycleLaw();
+  }
+
   rotate(delta: number): void {
     this.camYaw += delta;
   }
@@ -275,6 +337,7 @@ export class GameView {
   /** 換一場新的遊戲 */
   reset(sim: Sim): void {
     this.sim = sim;
+    sim.setColliders(this.map.colliders);
     this.dead = false;
     for (const f of this.bosses.values()) {
       this.scene.remove(f.char.root, f.rune, f.light);
@@ -298,6 +361,8 @@ export class GameView {
     window.removeEventListener("blur", this.onBlur);
     window.removeEventListener("pointermove", this.onPointerMove);
     window.removeEventListener("pointerup", this.onPointerUp);
+    window.removeEventListener("pointercancel", this.onPointerUp);
+    this.container.removeEventListener("pointerdown", this.onPointerDown);
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();
@@ -317,8 +382,15 @@ export class GameView {
     if (e.repeat) return;
     this.keys.add(k);
     if (k === " " || k === "shift") this.dash();
-    if (k === "q") this.rotate(Math.PI / 4);
-    if (k === "e") this.rotate(-Math.PI / 4);
+    if (k === "1" || k === "j") this.castSpell("fire");
+    if (k === "2" || k === "k") this.castSpell("chain");
+    if (k === "3" || k === "l") this.castSpell("meteor");
+    if (k === "t") this.castLaw();
+    if (k === "r" || k === "tab") {
+      e.preventDefault();
+      this.cycleLaw();
+    }
+
   };
   private onKeyUp = (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase());
   private onBlur = () => this.keys.clear();
@@ -327,13 +399,21 @@ export class GameView {
     this.zoom = THREE.MathUtils.clamp(this.zoom * (e.deltaY > 0 ? 1.08 : 0.92), 0.7, 1.45);
     this.updateSpawnDist();
   };
+  // 拖曳轉鏡頭：滑鼠任何一鍵按住拖曳；手機在畫面右半邊拖曳（左半邊是搖桿）
   private onPointerDown = (e: PointerEvent) => {
-    if (e.pointerType !== "mouse") return;
-    this.drag = { id: e.pointerId, x: e.clientX, yaw: this.camYaw };
+    if (this.drag) return;
+    if (e.pointerType !== "mouse") {
+      const r = this.container.getBoundingClientRect();
+      if (e.clientX - r.left < r.width * 0.5) return;
+    }
+    this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: this.camYaw, pitch: this.camPitch };
+    if (e.pointerType === "mouse") e.preventDefault();
   };
   private onPointerMove = (e: PointerEvent) => {
     if (!this.drag || e.pointerId !== this.drag.id) return;
-    this.camYaw = this.drag.yaw - (e.clientX - this.drag.x) * 0.006;
+    const k = e.pointerType === "mouse" ? 0.006 : 0.009;
+    this.camYaw = this.drag.yaw - (e.clientX - this.drag.x) * k;
+    this.camPitch = THREE.MathUtils.clamp(this.drag.pitch + (e.clientY - this.drag.y) * k * 0.6, 0.38, 1.3);
   };
   private onPointerUp = (e: PointerEvent) => {
     if (this.drag && e.pointerId === this.drag.id) this.drag = null;
@@ -405,7 +485,8 @@ export class GameView {
     const d = this.camDistance();
     const fx = Math.sin(this.camYaw);
     const fz = Math.cos(this.camYaw);
-    this.camera.position.set(target.x - fx * d * Math.cos(PITCH), d * Math.sin(PITCH), target.z - fz * d * Math.cos(PITCH));
+    const pt = this.camPitch;
+    this.camera.position.set(target.x - fx * d * Math.cos(pt), d * Math.sin(pt), target.z - fz * d * Math.cos(pt));
     this.camera.lookAt(target.x, 0.8, target.z);
   }
 
@@ -430,11 +511,16 @@ export class GameView {
     }
 
     const sim = this.sim;
+    // 按住 Q／E 連續轉鏡頭
+    if (this.keys.has("q")) this.camYaw += raw * 2.2;
+    if (this.keys.has("e")) this.camYaw -= raw * 2.2;
+    if (this.keys.has("q") || this.keys.has("e") || this.drag) this.updateSpawnDist();
     const [mx, mz] = this.readMove();
     sim.inputX = mx;
     sim.inputZ = mz;
     const running = !this.paused && sim.status === "running";
-    if (running) sim.update(dt);
+    if (this.hitStop > 0) this.hitStop -= raw;
+    else if (running) sim.update(dt);
     this.handleEvents();
     const vdt = this.paused || sim.status === "levelup" ? 0 : dt;
     this.updateVisuals(vdt, dt);
@@ -472,6 +558,16 @@ export class GameView {
       weapons,
       enemies: this.sim.enemies.length,
       fps: this.fps,
+      spells: [
+        { id: "fire", cd: p.spellCd.fire, max: s.fireCooldown },
+        { id: "chain", cd: p.spellCd.chain, max: s.chainCooldown },
+        { id: "meteor", cd: p.spellCd.meteor, max: s.meteorCooldown },
+      ],
+      combo: p.lastSpell && this.sim.time - p.lastSpell.at < s.fusionWindow ? { id: p.lastSpell.id, left: s.fusionWindow - (this.sim.time - p.lastSpell.at), window: s.fusionWindow } : null,
+      sand: p.sand,
+      law: p.law,
+      laws: [...p.laws],
+      activeLaw: this.sim.activeLaw ? { id: this.sim.activeLaw.id, left: this.sim.activeLaw.dur - this.sim.activeLaw.t, dur: this.sim.activeLaw.dur } : null,
     };
   }
 
@@ -534,6 +630,66 @@ export class GameView {
           break;
         case "gem":
           this.sfx.play("gem");
+          break;
+        case "spell":
+          if (e.id === "fire") this.sfx.play("shoot");
+          if (e.id === "chain") this.sfx.play("thunder");
+          if (!this.hero.busy) this.hero.play("Spellcast_Shoot", true, 0, 1.8);
+          this.particles.burst(this.staffOrb.position.x, this.staffOrb.position.y, this.staffOrb.position.z, e.id === "fire" ? 0xff8a3a : e.id === "chain" ? 0x7fe3ff : 0xff4a5a, 14, 2.5, 0.4, 0.4, 0);
+          break;
+        case "fireboom":
+          this.sfx.play("explosion");
+          this.rings.spawn(e.x, e.z, 0xff8a2a, e.radius, 0.4);
+          this.rings.spawn(e.x, e.z, 0xffe0a0, e.radius * 0.6, 0.3);
+          this.particles.burst(e.x, 0.6, e.z, 0xff6a1a, 30, 6, 0.55, 0.5, -3, 1);
+          this.particles.burst(e.x, 0.6, e.z, 0xffd27a, 16, 4, 0.4, 0.45, -1, 1);
+          this.shake = Math.max(this.shake, 0.3);
+          break;
+        case "chain":
+          for (let i = 0; i < e.pts.length - 1; i++) {
+            const [ax, az] = e.pts[i];
+            const [bx, bz] = e.pts[i + 1];
+            this.chains.arc(new THREE.Vector3(ax, i === 0 ? 1.6 : 1.0, az), new THREE.Vector3(bx, 1.0, bz), 0.25);
+            this.particles.burst(bx, 1.0, bz, 0x9fe8ff, 6, 3, 0.3, 0.3, -2, 0.8);
+          }
+          break;
+        case "meteorWarn":
+          this.addMeteor(e.x, e.z, e.radius, e.delay);
+          break;
+        case "meteorHit":
+          this.sfx.play("explosion");
+          this.rings.spawn(e.x, e.z, 0xff3a4a, e.radius * 1.4, 0.45);
+          this.particles.burst(e.x, 0.4, e.z, 0xff5a3a, 28, 7, 0.6, 0.6, -6, 1.2);
+          this.particles.burst(e.x, 0.3, e.z, 0x6b5a50, 14, 3, 0.7, 0.9, -2, 0.6);
+          this.shake = Math.max(this.shake, 0.45);
+          break;
+        case "fusion":
+          this.hitStop = 0.14;
+          this.sfx.play("boss");
+          this.rings.spawn(e.x, e.z, 0xffffff, 7, 0.6);
+          this.rings.spawn(e.x, e.z, e.key === "fire+chain" ? 0xffb84d : e.key === "chain+meteor" ? 0x7fe3ff : 0xff5a3a, 10, 0.8);
+          this.particles.burst(e.x, 1.2, e.z, e.key === "chain+meteor" ? 0x9fe8ff : 0xffa040, 80, 9, 0.7, 0.9, -2, 1.5);
+          this.shake = Math.max(this.shake, 0.8);
+          break;
+        case "law":
+          if (e.on) {
+            this.sfx.play("levelup");
+            this.rings.spawn(p.x, p.z, parseInt(LAW_BY_ID[e.id].color.slice(1), 16), 12, 0.9);
+          }
+          break;
+        case "rewind": {
+          const n = 24;
+          for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            this.particles.burst(e.fromX + (e.toX - e.fromX) * t, 1.0, e.fromZ + (e.toZ - e.fromZ) * t, 0xc4a6ff, 2, 0.8, 0.5, 0.7, 0.5);
+          }
+          this.rings.spawn(e.toX, e.toZ, 0xc4a6ff, 7, 0.6);
+          this.camTarget.set(e.toX, 0, e.toZ);
+          break;
+        }
+        case "echo":
+          this.rings.spawn(p.x, p.z, 0xf0a6ff, 14, 0.8);
+          this.shake = Math.max(this.shake, 0.4);
           break;
         case "levelup":
           this.sfx.play("levelup");
@@ -627,7 +783,11 @@ export class GameView {
     this.moon.position.set(p.x + 14, 30, p.z + 8);
     this.moon.target.position.set(p.x, 0, p.z);
 
-    // 小怪
+    // 小怪（時間法則：定格時泛藍灰、緩時泛金）
+    const lawId = sim.activeLaw?.id;
+    const lawTint = new THREE.Color(1, 1, 1);
+    if (lawId === "stop") lawTint.setRGB(0.55, 0.65, 0.95);
+    else if (lawId === "slow") lawTint.setRGB(1.1, 0.95, 0.6);
     const counts = { skeleton: 0, wraith: 0, ghoul: 0 };
     let sh = 0;
     for (const e of sim.enemies) {
@@ -662,7 +822,8 @@ export class GameView {
       t.updateMatrix();
       mesh.setMatrixAt(i, t.matrix);
       if (e.flash > 0) this.col.setRGB(3, 3, 3);
-      else this.col.setRGB(1, 1, 1);
+      else if (e.stun > 0) this.col.setRGB(0.8, 1.6, 2.2);
+      else this.col.copy(lawTint);
       mesh.setColorAt(i, this.col);
       if (sh < MAX_ENEMY + 8) this.setShadow(sh++, e.x, e.z, e.radius * 1.4);
     }
@@ -780,9 +941,78 @@ export class GameView {
     this.gems.instanceMatrix.needsUpdate = true;
     if (this.gems.instanceColor) this.gems.instanceColor.needsUpdate = true;
 
+    // 火球
+    n = 0;
+    for (const f of sim.fireballs) {
+      if (n >= 40) break;
+      t.rotation.set(0, 0, 0);
+      t.position.set(f.x, 1.2, f.z);
+      t.scale.setScalar(0.22);
+      t.updateMatrix();
+      this.fireCore.setMatrixAt(n, t.matrix);
+      t.scale.setScalar(0.55 + Math.sin(this.time * 30) * 0.05);
+      t.updateMatrix();
+      this.fireGlow.setMatrixAt(n, t.matrix);
+      if (dt > 0) for (let k = 0; k < 2; k++) this.particles.emit(f.x, 1.2, f.z, (Math.random() - 0.5) * 0.8, 0.6, (Math.random() - 0.5) * 0.8, Math.random() < 0.5 ? 0xff6a1a : 0xffc26a, 0.5, 0.35);
+      n++;
+    }
+    this.fireCore.count = this.fireGlow.count = n;
+    this.fireCore.instanceMatrix.needsUpdate = this.fireGlow.instanceMatrix.needsUpdate = true;
+    // 焦土、熔岩
+    sim.zones.forEach((z, i) => {
+      let m = this.zoneMeshes[i];
+      if (!m) {
+        m = new THREE.Mesh(new THREE.CircleGeometry(1, 32), new THREE.MeshBasicMaterial({ map: this.zoneTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+        m.rotation.x = -Math.PI / 2;
+        this.scene.add(m);
+        this.zoneMeshes.push(m);
+      }
+      m.visible = true;
+      m.position.set(z.x, 0.06 + i * 0.002, z.z);
+      m.scale.setScalar(z.r * (z.kind === "lava" ? 1.1 + Math.sin(this.time * 4) * 0.04 : 1));
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.min(1, z.life / z.max * 1.5) * (z.kind === "lava" ? 1 : 0.7);
+      mat.color.setHex(z.kind === "lava" ? 0xff7a40 : 0xffffff);
+      if (dt > 0 && Math.random() < (z.kind === "lava" ? 0.8 : 0.25)) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * z.r;
+        this.particles.emit(z.x + Math.cos(a) * r, 0.1, z.z + Math.sin(a) * r, 0, 1.2 + Math.random(), 0, z.kind === "lava" ? 0xff5a1a : 0xff9a3a, 0.4, 0.6);
+      }
+    });
+    for (let i = sim.zones.length; i < this.zoneMeshes.length; i++) this.zoneMeshes[i].visible = false;
+    // 隕石：地上的警示圈＋從天落下的火石
+    for (const m of this.meteorRocks) {
+      if (!m.on) continue;
+      m.delay -= dt;
+      const k = 1 - Math.max(0, m.delay) / m.total;
+      m.fill.scale.setScalar(Math.max(0.01, k));
+      if (m.delay <= 0) {
+        m.on = false;
+        m.mesh.visible = m.warn.visible = m.fill.visible = false;
+        continue;
+      }
+      const h = 16 * (1 - k);
+      m.mesh.position.set(m.x + h * 0.45, 0.4 + h, m.z + h * 0.25);
+      m.mesh.rotation.x += dt * 6;
+      if (dt > 0) this.particles.emit(m.mesh.position.x, m.mesh.position.y, m.mesh.position.z, 0, 0.5, 0, Math.random() < 0.5 ? 0xff4a2a : 0xffb060, 0.9, 0.4);
+    }
+    // 時間法則的時鐘盤
+    const al = sim.activeLaw;
+    this.clock.visible = !!al && al.id !== "rewind";
+    if (al) {
+      this.clock.position.set(p.x, 0.08, p.z);
+      this.clockHand.rotation.z = -(al.t / al.dur) * Math.PI * 2;
+      this.clock.rotation.z = al.id === "haste" ? -this.time * 2 : this.time * 0.15;
+      const c = LAW_BY_ID[al.id].color;
+      ((this.clock.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(c);
+      // 出現時從小放大
+      this.clock.scale.setScalar(0.4 + Math.min(1, al.t * 4) * 0.6);
+    }
+
     this.particles.update(dt > 0 ? dt : realDt * 0.0);
     this.rings.update(realDt);
     this.bolts.update(realDt);
+    this.chains.update(realDt);
 
     // 鏡頭：平滑跟隨＋震動
     const follow = 1 - Math.exp(-realDt * 7);
@@ -813,6 +1043,35 @@ export class GameView {
       num.el.style.transform = `translate(${((v.x + 1) / 2) * w}px, ${((1 - v.y) / 2) * hh}px) translate(-50%, -50%) scale(${k < 0.15 ? 0.7 + k * 3 : 1})`;
       num.el.style.opacity = String(k > 0.6 ? 1 - (k - 0.6) / 0.4 : 1);
     }
+  }
+
+  private addMeteor(x: number, z: number, radius: number, delay: number): void {
+    let m = this.meteorRocks.find((r) => !r.on);
+    if (!m) {
+      const mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.55, 0), new THREE.MeshLambertMaterial({ color: 0x3a2622, emissive: 0xff3a10, emissiveIntensity: 0.9 }));
+      const warn = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 40), new THREE.MeshBasicMaterial({ color: 0xff3a4a, transparent: true, opacity: 0.8, depthWrite: false }));
+      const fill = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({ color: 0xff3a4a, transparent: true, opacity: 0.25, depthWrite: false }));
+      warn.rotation.x = fill.rotation.x = -Math.PI / 2;
+      this.scene.add(mesh, warn, fill);
+      m = { mesh, warn, fill, x: 0, z: 0, delay: 0, total: 1, on: false };
+      this.meteorRocks.push(m);
+    }
+    m.on = true;
+    m.x = x;
+    m.z = z;
+    m.delay = m.total = delay;
+    m.mesh.visible = m.warn.visible = m.fill.visible = true;
+    m.warn.position.set(x, 0.07, z);
+    m.warn.scale.setScalar(radius);
+    m.fill.position.set(x, 0.065, z);
+    m.fill.scale.setScalar(0.01);
+    (m.fill.geometry as THREE.BufferGeometry).computeBoundingSphere();
+    m.fill.userData.r = radius;
+    m.fill.scale.setScalar(0.01);
+    m.fill.parent?.remove(m.fill);
+    m.warn.add(m.fill);
+    m.fill.position.set(0, 0, -0.001);
+    m.fill.rotation.set(0, 0, 0);
   }
 
   private setShadow(i: number, x: number, z: number, r: number): void {

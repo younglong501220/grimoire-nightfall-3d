@@ -25,7 +25,7 @@ export function LevelUpModal({ level, choices, onChoose }: { level: number; choi
               <div className="up-body">
                 <div className="up-name">
                   {c.name}
-                  <span className="up-lv">{c.nextLevel === 1 && c.maxLevel > 1 ? "新！" : `Lv ${c.nextLevel}`}</span>
+                  <span className="up-lv">{c.isNew ? "新！" : c.maxLevel === 1 ? "" : `Lv ${c.nextLevel}`}</span>
                 </div>
                 <div className="up-desc">{c.desc}</div>
                 <div className="up-kind">

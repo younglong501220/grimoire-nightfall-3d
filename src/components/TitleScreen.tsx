@@ -2,7 +2,7 @@ import { useState } from "react";
 import { formatTime, loadRecords } from "../game/save";
 import { HelpModal } from "./HelpModal";
 
-export const VERSION = "0.1.0（第一階段）";
+export const VERSION = "0.2.0（第二階段）";
 
 export function TitleScreen({ onStart }: { onStart: () => void }) {
   const [help, setHelp] = useState(false);

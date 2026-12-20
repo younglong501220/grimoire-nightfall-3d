@@ -1,12 +1,14 @@
 // 第一章地圖「月蝕墓園」：月光、霧、墓碑、枯樹、靈堂、鐵柵欄、燈籠。全部用程式畫，不需要素材檔。
 import * as THREE from "three";
-import { MAP_HALF } from "../core/sim";
+import { MAP_HALF, type Collider } from "../core/sim";
 import { ball, box, build, cyl, seeded } from "./geo";
 
 export interface MapScene {
   group: THREE.Group;
   /** 每幀更新（火光閃爍、霧飄動） */
   update: (t: number, dt: number) => void;
+  /** 擋路的東西 */
+  colliders: Collider[];
   fogColor: number;
 }
 
@@ -183,6 +185,7 @@ function candleGeo(): THREE.BufferGeometry {
 export function buildGraveyard(): MapScene {
   const group = new THREE.Group();
   const rnd = seeded(2026);
+  const colliders: Collider[] = [{ x: 0, z: 0, r: 1.75 }];
   const lambert = new THREE.MeshLambertMaterial({ vertexColors: true });
 
   // 地面
@@ -267,6 +270,11 @@ export function buildGraveyard(): MapScene {
     m.castShadow = true;
     m.receiveShadow = true;
     group.add(m);
+    // 靈堂底座 4.2×5.2，前面台階多 0.5
+    const a = ry + Math.PI;
+    const ox = Math.sin(a) * 0.25;
+    const oz = Math.cos(a) * 0.25;
+    colliders.push({ x: x + ox, z: z + oz, r: 3.6, box: { hx: 2.15, hz: 2.9, cos: Math.cos(a), sin: -Math.sin(a) } });
   }
   const nearCrypt = (x: number, z: number) => crypts.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 5);
 
@@ -287,6 +295,7 @@ export function buildGraveyard(): MapScene {
       tmp.scale.set(s, s, s);
       tmp.updateMatrix();
       stones[k].push(tmp.matrix.clone());
+      colliders.push({ x, z, r: [0.42, 0.3, 0.32, 0.38][k] * s });
     }
   }
   hs.forEach((g, i) => {
@@ -309,6 +318,7 @@ export function buildGraveyard(): MapScene {
     tmp.scale.set(s, s, s);
     tmp.updateMatrix();
     treeMs.push(tmp.matrix.clone());
+    colliders.push({ x, z, r: 0.32 * s });
   }
   const trees = new THREE.InstancedMesh(deadTreeGeo(), lambert, treeMs.length);
   treeMs.forEach((m, j) => trees.setMatrixAt(j, m));
@@ -353,6 +363,7 @@ export function buildGraveyard(): MapScene {
       tmp.scale.set(1, 1, 1);
       tmp.updateMatrix();
       lanternMs.push(tmp.matrix.clone());
+      colliders.push({ x, z, r: 0.22 });
       const fp = new THREE.Vector3(0.42, 1.55, 0).applyMatrix4(tmp.matrix);
       flamePos.push(fp);
     }
@@ -466,5 +477,5 @@ export function buildGraveyard(): MapScene {
   };
   update(0, 0);
 
-  return { group, update, fogColor: 0x1b1a2e };
+  return { group, update, fogColor: 0x1b1a2e, colliders };
 }

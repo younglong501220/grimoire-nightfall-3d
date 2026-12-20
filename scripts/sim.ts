@@ -31,10 +31,16 @@ function run(seed: number) {
     const l = Math.hypot(ax, az) || 1;
     sim.inputX = ax / l; sim.inputZ = az / l;
     if (sim.bullets.length > 0 && p.dashCd === 0 && rng() < 0.05) sim.dash();
+    if (process.env.SPELLS !== "0") {
+      // 依序放法術（會觸發融合），時之砂夠就放時間法則
+      for (const id of ["fire", "chain", "meteor"] as const) if (p.spellCd[id] === 0 && rng() < 0.3) { sim.castSpell(id); break; }
+      if (p.hp < p.stats.maxHp * 0.35 && p.laws.includes("rewind")) sim.castLaw("rewind");
+      else if (p.sand >= 100) sim.castLaw();
+    }
     sim.update(dt);
     sim.events.length = 0;
     t += dt;
   }
-  return { status: sim.status, time: Math.round(sim.time), level: sim.player.level, kills: sim.stats.kills, bosses: sim.stats.bosses, maxEnemies: sim.enemies.length };
+  return { status: sim.status, time: Math.round(sim.time), level: sim.player.level, kills: sim.stats.kills, bosses: sim.stats.bosses, maxEnemies: sim.enemies.length, laws: sim.player.laws.join(',') };
 }
 for (const seed of [1, 2, 3, 4, 5]) console.log(run(seed));

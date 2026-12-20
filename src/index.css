@@ -545,9 +545,10 @@ kbd {
 }
 .stick-hint {
   position: absolute;
-  left: 50%;
-  bottom: calc(var(--safe-b) + 40px);
-  transform: translateX(-50%);
+  left: calc(var(--safe-l) + 14px);
+  top: 42%;
+  max-width: 40%;
+  white-space: pre-line;
   font-size: 13px;
   color: rgba(236, 230, 255, 0.6);
   z-index: 10;
@@ -592,6 +593,265 @@ kbd {
   from {
     opacity: 0;
     transform: translateX(-50%) scale(1.2);
+  }
+}
+
+/* 法術鈕 */
+.spell-row {
+  position: absolute;
+  right: calc(var(--safe-r) + 122px);
+  bottom: calc(var(--safe-b) + 30px);
+  display: flex;
+  gap: 8px;
+  z-index: 12;
+}
+.spell-btn {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle at 40% 30%, rgba(255, 200, 140, 0.25), rgba(24, 18, 46, 0.9));
+  overflow: hidden;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+}
+.spell-btn:active {
+  transform: scale(0.94);
+}
+.spell-icon {
+  font-size: 26px;
+  position: relative;
+  z-index: 1;
+}
+.spell-cd {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.62);
+}
+.spell-num {
+  position: absolute;
+  z-index: 2;
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 700;
+  font-size: 14px;
+  text-shadow: 0 1px 2px #000;
+}
+.spell-btn kbd {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  z-index: 2;
+  padding: 0 3px;
+}
+.spell-btn.combo {
+  border-color: #ffd27a;
+  box-shadow: 0 0 16px rgba(255, 200, 100, 0.8), inset 0 0 12px rgba(255, 200, 100, 0.4);
+  animation: comboPulse 0.6s ease-in-out infinite alternate;
+}
+@keyframes comboPulse {
+  to {
+    box-shadow: 0 0 26px rgba(255, 220, 120, 1), inset 0 0 18px rgba(255, 200, 100, 0.6);
+  }
+}
+.combo-bar {
+  position: absolute;
+  right: calc(var(--safe-r) + 122px);
+  bottom: calc(var(--safe-b) + 96px);
+  width: 190px;
+  z-index: 12;
+  font-size: 12px;
+  color: #ffe2a8;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+.combo-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.5);
+  margin-top: 3px;
+  overflow: hidden;
+}
+.combo-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff9a3a, #ffe08a);
+}
+
+/* 時間法則 */
+.law-box {
+  position: absolute;
+  right: calc(var(--safe-r) + 30px);
+  bottom: calc(var(--safe-b) + 128px);
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.law-btn {
+  position: relative;
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  border: none;
+  background: radial-gradient(circle at 40% 35%, rgba(243, 211, 143, 0.28), rgba(30, 22, 50, 0.9));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+.law-btn svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+.law-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 3;
+}
+.law-ring {
+  fill: none;
+  stroke: var(--law, #f3d38f);
+  stroke-width: 3;
+  stroke-dasharray: 113;
+  transition: stroke-dashoffset 0.15s;
+}
+.law-cost {
+  stroke: #fff;
+  stroke-width: 2;
+}
+.law-icon {
+  font-size: 22px;
+  line-height: 1;
+  position: relative;
+}
+.law-name {
+  font-size: 11px;
+  font-weight: 900;
+  position: relative;
+  text-shadow: 0 1px 2px #000;
+}
+.law-btn.ready {
+  box-shadow: 0 0 18px var(--law, #f3d38f);
+}
+.law-btn.active {
+  box-shadow: 0 0 26px var(--law, #f3d38f), inset 0 0 20px var(--law, #f3d38f);
+}
+.law-btn kbd {
+  position: absolute;
+  bottom: -16px;
+}
+.law-cycle {
+  position: absolute;
+  left: -30px;
+  top: 4px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 14px;
+  touch-action: none;
+}
+.sand-text {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: #f3d38f;
+  text-shadow: 0 1px 2px #000;
+  margin-top: 6px;
+  pointer-events: none;
+}
+
+.stage-3d::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.law-slow .stage-3d::after {
+  opacity: 1;
+  box-shadow: inset 0 0 140px rgba(243, 200, 110, 0.55);
+}
+.law-stop .stage-3d canvas {
+  filter: saturate(0.25) brightness(1.05) contrast(1.05);
+}
+.law-stop .stage-3d::after {
+  opacity: 1;
+  box-shadow: inset 0 0 160px rgba(200, 215, 255, 0.55);
+}
+.law-haste .stage-3d::after {
+  opacity: 1;
+  box-shadow: inset 0 0 140px rgba(125, 211, 252, 0.5);
+}
+.law-echo .stage-3d::after {
+  opacity: 1;
+  box-shadow: inset 0 0 140px rgba(240, 166, 255, 0.5);
+}
+
+.screen-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 240, 210, 0.75), rgba(255, 180, 90, 0.2) 60%, transparent);
+  animation: flashOut 0.45s ease-out forwards;
+}
+@keyframes flashOut {
+  to {
+    opacity: 0;
+  }
+}
+.fusion-banner {
+  position: absolute;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  z-index: 19;
+  pointer-events: none;
+  animation: fusionIn 2.1s ease-out forwards;
+  width: min(560px, 92vw);
+}
+.fusion-kicker {
+  font-size: 12px;
+  letter-spacing: 0.5em;
+  color: #ffe2a8;
+}
+.fusion-name {
+  font-size: clamp(30px, 8vw, 48px);
+  font-weight: 900;
+  letter-spacing: 0.2em;
+  background: linear-gradient(180deg, #fff6dc, #ffb84d);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 16px rgba(255, 160, 60, 0.8));
+}
+.fusion-sub {
+  font-size: 13px;
+  text-shadow: 0 1px 3px #000;
+}
+@keyframes fusionIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(1.4);
+  }
+  12% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
   }
 }
 
@@ -784,6 +1044,9 @@ kbd {
   .boss-bar {
     top: calc(var(--safe-t) + 96px);
   }
+  .rotate-btns {
+    top: calc(var(--safe-t) + 112px);
+  }
   .up-card {
     padding: 10px;
   }
@@ -797,7 +1060,41 @@ kbd {
     gap: 8px;
   }
 }
+@media (max-width: 420px) {
+  .spell-row {
+    right: calc(var(--safe-r) + 112px);
+    gap: 6px;
+  }
+  .spell-btn {
+    width: 50px;
+    height: 50px;
+  }
+  .spell-icon {
+    font-size: 22px;
+  }
+  .combo-bar {
+    right: calc(var(--safe-r) + 112px);
+    bottom: calc(var(--safe-b) + 84px);
+    width: 160px;
+  }
+}
 @media (max-height: 460px) {
+  .spell-row {
+    right: calc(var(--safe-r) + 104px);
+    bottom: calc(var(--safe-b) + 18px);
+  }
+  .combo-bar {
+    right: calc(var(--safe-r) + 104px);
+    bottom: calc(var(--safe-b) + 80px);
+  }
+  .law-box {
+    right: calc(var(--safe-r) + 20px);
+    bottom: calc(var(--safe-b) + 98px);
+  }
+  .law-btn {
+    width: 60px;
+    height: 60px;
+  }
   .levelup-cards {
     grid-template-columns: repeat(3, 1fr);
   }

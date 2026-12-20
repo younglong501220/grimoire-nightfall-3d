@@ -13,6 +13,9 @@ export function Joystick({ hostRef, onMove }: { hostRef: RefObject<HTMLDivElemen
     if (!host) return;
     const down = (e: PointerEvent) => {
       if (e.pointerType === "mouse" || idRef.current !== null) return;
+      // 左半邊是搖桿，右半邊拖曳轉鏡頭
+      const r = host.getBoundingClientRect();
+      if (e.clientX - r.left >= r.width * 0.5) return;
       idRef.current = e.pointerId;
       setPos({ bx: e.clientX, by: e.clientY, kx: e.clientX, ky: e.clientY });
       e.preventDefault();
@@ -52,7 +55,7 @@ export function Joystick({ hostRef, onMove }: { hostRef: RefObject<HTMLDivElemen
     };
   }, [hostRef]);
 
-  if (!pos) return <div className="stick-hint">按住畫面拖曳移動</div>;
+  if (!pos) return <div className="stick-hint">{"左半邊拖曳＝移動\n右半邊拖曳＝轉鏡頭"}</div>;
   return (
     <div className="stick" style={{ left: pos.bx - R, top: pos.by - R, width: R * 2, height: R * 2 }}>
       <div className="stick-knob" style={{ left: pos.kx - pos.bx + R - 24, top: pos.ky - pos.by + R - 24 }} />

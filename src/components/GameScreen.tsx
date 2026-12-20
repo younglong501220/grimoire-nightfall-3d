@@ -8,6 +8,7 @@ import { Joystick } from "./Joystick";
 import { LevelUpModal } from "./LevelUpModal";
 import { ResultModal, type RunResult } from "./ResultModal";
 import { HelpModal } from "./HelpModal";
+import { LAW_BY_ID, SPELL_BY_ID, type SpellId } from "../game/data/magic";
 
 interface Props {
   sfx: Sfx;
@@ -35,12 +36,20 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
   const [result, setResult] = useState<RunResult | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [fusion, setFusion] = useState<{ name: string; sub: string; n: number } | null>(null);
+  const [flash, setFlash] = useState(0);
   const touch = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
   const onEvent = useCallback((e: SimEvent) => {
     const view = viewRef.current;
     if (!view) return;
     const sim = view.sim;
+    if (e.t === "fusion") {
+      setFusion((f) => ({ name: e.name, sub: e.sub, n: (f?.n ?? 0) + 1 }));
+      setFlash((n) => n + 1);
+      window.setTimeout(() => setFusion((f) => (f && f.name === e.name ? null : f)), 2100);
+      return;
+    }
     if (e.t === "levelup") {
       if (sim.status === "levelup") setChoices([...sim.choices]);
     }
@@ -137,10 +146,12 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
   };
 
   const h = hud;
+  const law = h ? LAW_BY_ID[h.law] : null;
+  const lawClass = h?.activeLaw ? `law-${h.activeLaw.id}` : "";
   const timeLeft = h ? Math.max(0, CHAPTER_LENGTH - h.time) : CHAPTER_LENGTH;
 
   return (
-    <div className="stage">
+    <div className={`stage ${lawClass}`}>
       <div ref={hostRef} className="stage-3d" />
       {touch && !overlay && <Joystick hostRef={hostRef} onMove={(x, y) => viewRef.current?.setStick(x, y)} />}
 
@@ -204,7 +215,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
             </div>
           )}
 
-          {!touch && (
+          {(
             <div className="rotate-btns">
               <button className="icon-btn" onClick={() => viewRef.current?.rotate(Math.PI / 4)} aria-label="鏡頭左轉">
                 ⟲
@@ -212,6 +223,78 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
               <button className="icon-btn" onClick={() => viewRef.current?.rotate(-Math.PI / 4)} aria-label="鏡頭右轉">
                 ⟳
               </button>
+            </div>
+          )}
+
+          <div className="spell-row">
+            {h.spells.map((sp) => {
+              const def = SPELL_BY_ID[sp.id];
+              const comboReady = h.combo && h.combo.id !== sp.id && sp.cd <= 0;
+              return (
+                <button
+                  key={sp.id}
+                  className={`spell-btn ${sp.cd > 0 ? "cooling" : ""} ${comboReady ? "combo" : ""}`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    viewRef.current?.castSpell(sp.id as SpellId);
+                  }}
+                  aria-label={def.name}
+                  title={`${def.name}：${def.desc}`}
+                >
+                  <span className="spell-icon">{def.icon}</span>
+                  {sp.cd > 0 && <span className="spell-cd" style={{ height: `${(sp.cd / sp.max) * 100}%` }} />}
+                  {sp.cd > 0 && <span className="spell-num">{sp.cd.toFixed(sp.cd < 1 ? 1 : 0)}</span>}
+                  {!touch && <kbd>{def.key}</kbd>}
+                </button>
+              );
+            })}
+          </div>
+          {h.combo && (
+            <div className="combo-bar">
+              <span>
+                {SPELL_BY_ID[h.combo.id].icon} 換另一種法術＝融合！
+              </span>
+              <div className="combo-track">
+                <div className="combo-fill" style={{ width: `${(h.combo.left / h.combo.window) * 100}%` }} />
+              </div>
+            </div>
+          )}
+
+          {law && (
+            <div className="law-box">
+              <button
+                className={`law-btn ${h.sand >= law.cost && !h.activeLaw ? "ready" : ""} ${h.activeLaw ? "active" : ""}`}
+                style={{ ["--law" as string]: law.color }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  viewRef.current?.castLaw();
+                }}
+                aria-label={`時間法則：${law.name}`}
+                title={`時間法則・${law.name}：${law.desc}（需要 ${law.cost} 時之砂）`}
+              >
+                <svg viewBox="0 0 40 40">
+                  <circle cx="20" cy="20" r="18" className="law-ring-bg" />
+                  <circle cx="20" cy="20" r="18" className="law-ring" style={{ strokeDashoffset: `${113 - Math.min(1, h.sand / 100) * 113}` }} />
+                  <line x1="20" y1="2" x2="20" y2="6" className="law-cost" transform={`rotate(${(law.cost / 100) * 360} 20 20)`} />
+                </svg>
+                <span className="law-icon">{h.activeLaw ? LAW_BY_ID[h.activeLaw.id].icon : law.icon}</span>
+                <span className="law-name">{h.activeLaw ? `${h.activeLaw.left.toFixed(1)}s` : law.name}</span>
+                {!touch && <kbd>T</kbd>}
+              </button>
+              {h.laws.length > 1 && (
+                <button
+                  className="law-cycle"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    viewRef.current?.cycleLaw();
+                  }}
+                  aria-label="換時間法則"
+                  title="換時間法則（R）"
+                >
+                  ⇄
+                </button>
+              )}
+              <div className="sand-text">⌛ {Math.floor(h.sand)}</div>
             </div>
           )}
 
@@ -231,10 +314,18 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
             {!touch && <kbd>空白鍵</kbd>}
           </button>
 
-          {!touch && <div className="key-hint">WASD／方向鍵 移動・空白鍵 衝刺・Q／E 或拖曳滑鼠 轉鏡頭・滾輪 縮放・P 暫停</div>}
+          {!touch && <div className="key-hint">WASD 移動・空白鍵 衝刺・1／2／3 法術・T 時間法則（R 換）・Q／E 或拖曳滑鼠 轉鏡頭・P 暫停</div>}
         </>
       )}
 
+      {flash > 0 && <div key={flash} className="screen-flash" />}
+      {fusion && (
+        <div key={fusion.n} className="fusion-banner">
+          <div className="fusion-kicker">融合連招</div>
+          <div className="fusion-name">{fusion.name}</div>
+          <div className="fusion-sub">{fusion.sub}</div>
+        </div>
+      )}
       {banner && (
         <div className={`banner ${banner.final ? "final" : ""}`}>
           <div className="banner-title">⚠ {banner.text}</div>

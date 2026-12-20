@@ -30,6 +30,26 @@ export interface PlayerStats {
   boltCooldown: number;
   boltDamage: number;
   boltCount: number;
+  // 艾璃的手動法術（第二階段）
+  fireLevel: number;
+  fireDamage: number;
+  fireRadius: number;
+  fireCooldown: number;
+  chainLevel: number;
+  chainDamage: number;
+  chainJumps: number;
+  chainCooldown: number;
+  meteorLevel: number;
+  meteorDamage: number;
+  meteorCount: number;
+  meteorCooldown: number;
+  /** 融合連招傷害倍率 */
+  fusionMult: number;
+  /** 兩招間隔幾秒內算融合 */
+  fusionWindow: number;
+  /** 時之砂累積倍率、時間法則持續倍率 */
+  sandGain: number;
+  lawDuration: number;
   /** 經驗晶石吸取範圍 */
   magnet: number;
   // 衝刺（0.2 秒無敵）
@@ -63,6 +83,22 @@ export const BASE_STATS: PlayerStats = {
   boltCooldown: 2.2,
   boltDamage: 65,
   boltCount: 1,
+  fireLevel: 1,
+  fireDamage: 60,
+  fireRadius: 2.2,
+  fireCooldown: 1.4,
+  chainLevel: 1,
+  chainDamage: 45,
+  chainJumps: 4,
+  chainCooldown: 1.8,
+  meteorLevel: 1,
+  meteorDamage: 90,
+  meteorCount: 4,
+  meteorCooldown: 7,
+  fusionMult: 1,
+  fusionWindow: 2.5,
+  sandGain: 1,
+  lawDuration: 1,
   magnet: 3.25,
   dashCooldown: 2.4,
   dashTime: 0.2,
@@ -80,7 +116,16 @@ export type UpgradeId =
   | "swift"
   | "vigor"
   | "pierce"
-  | "magnet";
+  | "magnet"
+  | "fire"
+  | "chain"
+  | "meteor"
+  | "fusion"
+  | "sand"
+  | "law_stop"
+  | "law_rewind"
+  | "law_haste"
+  | "law_echo";
 
 export interface UpgradeDef {
   id: UpgradeId;
@@ -91,6 +136,8 @@ export interface UpgradeDef {
   maxLevel: number;
   /** 套用到能力值；heal 回傳 true 代表要補滿血 */
   apply: (s: PlayerStats) => boolean | void;
+  /** 時間法則的解鎖卡 */
+  law?: "stop" | "rewind" | "haste" | "echo";
 }
 
 export const UPGRADES: UpgradeDef[] = [
@@ -238,5 +285,79 @@ export const UPGRADES: UpgradeDef[] = [
     },
   },
 ];
+
+// 第二階段：法術強化、融合、時間法則
+UPGRADES.push(
+  {
+    id: "fire",
+    name: "火球術・強化",
+    desc: "火球傷害 +30%、爆炸範圍變大、冷卻縮短。",
+    icon: "🔥",
+    kind: "attack",
+    maxLevel: 5,
+    apply: (s) => {
+      s.fireLevel += 1;
+      s.fireDamage = Math.round(s.fireDamage * 1.3);
+      s.fireRadius += 0.35;
+      s.fireCooldown = Math.max(0.6, s.fireCooldown * 0.88);
+    },
+  },
+  {
+    id: "chain",
+    name: "連鎖閃電・強化",
+    desc: "多彈跳 2 隻魔物，傷害 +25%。",
+    icon: "⚡",
+    kind: "attack",
+    maxLevel: 5,
+    apply: (s) => {
+      s.chainLevel += 1;
+      s.chainJumps += 2;
+      s.chainDamage = Math.round(s.chainDamage * 1.25);
+      s.chainCooldown = Math.max(0.8, s.chainCooldown * 0.9);
+    },
+  },
+  {
+    id: "meteor",
+    name: "隕石雨・強化",
+    desc: "多落 2 顆隕石，傷害 +25%，冷卻縮短。",
+    icon: "☄",
+    kind: "attack",
+    maxLevel: 5,
+    apply: (s) => {
+      s.meteorLevel += 1;
+      s.meteorCount += 2;
+      s.meteorDamage = Math.round(s.meteorDamage * 1.25);
+      s.meteorCooldown = Math.max(3.5, s.meteorCooldown * 0.88);
+    },
+  },
+  {
+    id: "fusion",
+    name: "融合共鳴",
+    desc: "融合連招傷害 +35%，兩招之間可以多等 0.5 秒。",
+    icon: "✴",
+    kind: "attack",
+    maxLevel: 4,
+    apply: (s) => {
+      s.fusionMult = Number((s.fusionMult * 1.35).toFixed(3));
+      s.fusionWindow += 0.5;
+    },
+  },
+  {
+    id: "sand",
+    name: "時之砂",
+    desc: "時之砂累積快 30%，時間法則持續久 20%。",
+    icon: "⌛",
+    kind: "utility",
+    maxLevel: 4,
+    apply: (s) => {
+      s.sandGain = Number((s.sandGain * 1.3).toFixed(3));
+      s.lawDuration = Number((s.lawDuration * 1.2).toFixed(3));
+    },
+  },
+  { id: "law_stop", name: "時間法則・定格", desc: "學會定格：時間停住 2.5 秒，只有你能動。", icon: "⏸", kind: "utility", maxLevel: 1, apply: () => {}, law: "stop" },
+  { id: "law_rewind", name: "時間法則・倒流", desc: "學會倒流：回到 3 秒前的位置和生命，身邊彈幕消失。", icon: "⏪", kind: "defense", maxLevel: 1, apply: () => {}, law: "rewind" },
+  { id: "law_haste", name: "時間法則・加速", desc: "學會加速：5 秒內移動快 60%，武器冷卻快一倍。", icon: "⏩", kind: "utility", maxLevel: 1, apply: () => {}, law: "haste" },
+  { id: "law_echo", name: "時間法則・時痕", desc: "學會時痕：3 秒內造成的傷害，時間到再打一次。", icon: "🌀", kind: "attack", maxLevel: 1, apply: () => {}, law: "echo" },
+);
 
 export const UPGRADE_BY_ID = Object.fromEntries(UPGRADES.map((u) => [u.id, u])) as Record<UpgradeId, UpgradeDef>;

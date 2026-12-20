@@ -214,12 +214,12 @@ export class Bolts {
   private up = new THREE.Vector3(0, 1, 0);
   private dir = new THREE.Vector3();
 
-  constructor(private max = 160) {
+  constructor(private max = 160, glowColor = 0xa855f7, coreColor = 0xf3e8ff) {
     const g = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true);
-    this.core = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: 0xf3e8ff }), max);
+    this.core = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: coreColor }), max);
     this.glow = new THREE.InstancedMesh(
       g,
-      new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }),
       max,
     );
     this.core.frustumCulled = this.glow.frustumCulled = false;

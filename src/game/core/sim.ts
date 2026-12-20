@@ -2,6 +2,7 @@
 // 數值與節奏沿用 2D 極限倖存者；畫面那邊每幀讀這裡的狀態來畫。
 import { BASE_STATS, UPGRADES, UPGRADE_BY_ID, type PlayerStats, type UpgradeDef, type UpgradeId } from "../data/upgrades";
 import { BOSS_TIMES, CHAPTER_LENGTH, ENEMIES, type EnemyKind } from "../data/enemies";
+import { FUSIONS, LAW_BY_ID, fusionKey, type FusionKey, type SpellId, type TimeLawId } from "../data/magic";
 
 export const MAP_HALF = 70;
 
@@ -27,6 +28,30 @@ export interface Player {
   hurtFlash: number;
   stats: PlayerStats;
   levels: Partial<Record<UpgradeId, number>>;
+  spellCd: Record<SpellId, number>;
+  /** 上一招法術（判斷融合） */
+  lastSpell: { id: SpellId; at: number } | null;
+  /** 時之砂 0–100 */
+  sand: number;
+  laws: TimeLawId[];
+  law: TimeLawId;
+  /** 倒流之後短暫無敵 */
+  invuln: number;
+}
+
+export interface ActiveLaw {
+  id: TimeLawId;
+  t: number;
+  dur: number;
+}
+
+/** 地圖上擋路的東西：圓形（墓碑、樹、燈籠），或有旋轉的長方形（靈堂） */
+export interface Collider {
+  x: number;
+  z: number;
+  /** 圓形半徑；長方形時是外接圓半徑 */
+  r: number;
+  box?: { hx: number; hz: number; cos: number; sin: number };
 }
 
 export interface BossState {
@@ -53,6 +78,8 @@ export interface Enemy {
   yaw: number;
   /** 走路動畫用的相位 */
   phase: number;
+  /** 麻痺（不能動） */
+  stun: number;
   boss?: BossState;
 }
 
@@ -92,6 +119,38 @@ export interface Bomb {
   spin: number;
 }
 
+export interface Fireball {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  tx: number;
+  tz: number;
+  damage: number;
+  radius: number;
+  life: number;
+}
+
+export interface Zone {
+  x: number;
+  z: number;
+  r: number;
+  dps: number;
+  life: number;
+  max: number;
+  kind: "scorch" | "lava";
+  tick: number;
+}
+
+export interface Meteor {
+  x: number;
+  z: number;
+  delay: number;
+  total: number;
+  damage: number;
+  radius: number;
+}
+
 export interface EnemyBullet {
   x: number;
   z: number;
@@ -125,6 +184,15 @@ export type SimEvent =
   | { t: "barrage"; x: number; z: number }
   | { t: "hurt"; amount: number }
   | { t: "dash" }
+  | { t: "spell"; id: SpellId; x: number; z: number }
+  | { t: "fireboom"; x: number; z: number; radius: number }
+  | { t: "chain"; pts: [number, number][]; color: number }
+  | { t: "meteorWarn"; x: number; z: number; radius: number; delay: number }
+  | { t: "meteorHit"; x: number; z: number; radius: number }
+  | { t: "fusion"; key: FusionKey; name: string; sub: string; x: number; z: number }
+  | { t: "law"; id: TimeLawId; on: boolean }
+  | { t: "rewind"; fromX: number; fromZ: number; toX: number; toZ: number }
+  | { t: "echo"; hits: number }
   | { t: "victory" }
   | { t: "gameover" };
 
@@ -136,8 +204,10 @@ export interface UpgradeChoice {
   desc: string;
   icon: string;
   kind: UpgradeDef["kind"];
-  /** 拿了之後是第幾級（0 = 新拿到） */
+  /** 拿了之後是第幾級 */
   nextLevel: number;
+  /** 新學會的武器或時間法則 */
+  isNew: boolean;
   maxLevel: number;
 }
 
@@ -159,6 +229,10 @@ export class Sim {
   missiles: Missile[] = [];
   blades: Blade[] = [];
   bombs: Bomb[] = [];
+  fireballs: Fireball[] = [];
+  zones: Zone[] = [];
+  meteors: Meteor[] = [];
+  activeLaw: ActiveLaw | null = null;
   bullets: EnemyBullet[] = [];
   gems: Gem[] = [];
   events: SimEvent[] = [];
@@ -177,6 +251,12 @@ export class Sim {
   private finalSpawned = false;
   private rng: () => number;
   private grid = new Map<number, Enemy[]>();
+  /** 倒流用：每 0.1 秒記一次位置與生命 */
+  private history: { x: number; z: number; hp: number }[] = [];
+  private histCd = 0;
+  private colliders = new Map<number, Collider[]>();
+  /** 時痕：記錄期間每隻魔物受到的傷害 */
+  private echoLog: Map<number, number> | null = null;
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
@@ -202,6 +282,12 @@ export class Sim {
       hurtFlash: 0,
       stats,
       levels: {},
+      spellCd: { fire: 0, chain: 0.5, meteor: 1.5 },
+      lastSpell: null,
+      sand: 30,
+      laws: ["slow"],
+      law: "slow",
+      invuln: 0,
     };
   }
 
@@ -221,10 +307,303 @@ export class Sim {
     return true;
   }
 
+  /** 地圖的障礙物（畫面那邊建好地圖後設定） */
+  setColliders(list: Collider[]): void {
+    this.colliders.clear();
+    for (const c of list) {
+      const x0 = Math.floor((c.x - c.r) / 4);
+      const x1 = Math.floor((c.x + c.r) / 4);
+      const z0 = Math.floor((c.z - c.r) / 4);
+      const z1 = Math.floor((c.z + c.r) / 4);
+      for (let cx = x0; cx <= x1; cx++)
+        for (let cz = z0; cz <= z1; cz++) {
+          const k = cellKey(cx, cz);
+          let arr = this.colliders.get(k);
+          if (!arr) this.colliders.set(k, (arr = []));
+          arr.push(c);
+        }
+    }
+    // 起點如果卡在障礙物裡，推出來
+    this.collide(this.player, this.player.stats.radius);
+  }
+
+  /** 把圓形的人推出障礙物 */
+  private collide(o: { x: number; z: number }, r: number): void {
+    if (this.colliders.size === 0) return;
+    const arr = this.colliders.get(cellKey(Math.floor(o.x / 4), Math.floor(o.z / 4)));
+    if (!arr) return;
+    for (const c of arr) {
+      const dx = o.x - c.x;
+      const dz = o.z - c.z;
+      if (Math.abs(dx) > c.r + r || Math.abs(dz) > c.r + r) continue;
+      if (!c.box) {
+        const d = Math.hypot(dx, dz);
+        const min = c.r + r;
+        if (d < min) {
+          const nx = d > 1e-4 ? dx / d : 1;
+          const nz = d > 1e-4 ? dz / d : 0;
+          o.x = c.x + nx * min;
+          o.z = c.z + nz * min;
+        }
+        continue;
+      }
+      const b = c.box;
+      // 轉到長方形自己的座標
+      const lx = dx * b.cos + dz * b.sin;
+      const lz = -dx * b.sin + dz * b.cos;
+      const qx = Math.max(-b.hx, Math.min(b.hx, lx));
+      const qz = Math.max(-b.hz, Math.min(b.hz, lz));
+      let ex = lx - qx;
+      let ez = lz - qz;
+      const d = Math.hypot(ex, ez);
+      let nlx: number;
+      let nlz: number;
+      if (d > 1e-4) {
+        if (d >= r) continue;
+        ex /= d;
+        ez /= d;
+        nlx = qx + ex * r;
+        nlz = qz + ez * r;
+      } else {
+        // 中心在長方形裡：往最近的邊推出去
+        const px = b.hx - Math.abs(lx);
+        const pz = b.hz - Math.abs(lz);
+        if (px < pz) {
+          nlx = Math.sign(lx || 1) * (b.hx + r);
+          nlz = lz;
+        } else {
+          nlx = lx;
+          nlz = Math.sign(lz || 1) * (b.hz + r);
+        }
+      }
+      o.x = c.x + nlx * b.cos - nlz * b.sin;
+      o.z = c.z + nlx * b.sin + nlz * b.cos;
+    }
+  }
+
+  /** 魔物與彈幕的時間流速（時間法則） */
+  get enemyScale(): number {
+    const l = this.activeLaw;
+    if (!l) return 1;
+    if (l.id === "slow") return 0.25;
+    if (l.id === "stop") return 0;
+    return 1;
+  }
+
+  get hasted(): boolean {
+    return this.activeLaw?.id === "haste";
+  }
+
+  // ───────── 艾璃的法術 ─────────
+  castSpell(id: SpellId): boolean {
+    const p = this.player;
+    if (this.status !== "running" || p.spellCd[id] > 0) return false;
+    const s = p.stats;
+    const m = s.damageMult;
+    let tx = p.x + p.dirX * 6;
+    let tz = p.z + p.dirZ * 6;
+    if (id === "fire") {
+      const t = this.nearestEnemy(p.x, p.z, 16);
+      if (t) {
+        tx = t.x;
+        tz = t.z;
+      }
+      const d = Math.hypot(tx - p.x, tz - p.z) || 1;
+      this.fireballs.push({ x: p.x, z: p.z, vx: ((tx - p.x) / d) * 15, vz: ((tz - p.z) / d) * 15, tx, tz, damage: s.fireDamage * m, radius: s.fireRadius, life: 2 });
+      p.spellCd.fire = s.fireCooldown;
+    } else if (id === "chain") {
+      const first = this.nearestEnemy(p.x, p.z, 13);
+      if (!first) return false;
+      const pts = this.chainFrom(p.x, p.z, first, s.chainJumps, s.chainDamage * m, 5, "#7fe3ff");
+      this.events.push({ t: "chain", pts, color: 0x47d7ff });
+      tx = first.x;
+      tz = first.z;
+      p.spellCd.chain = s.chainCooldown;
+    } else {
+      const c = this.densest(p.x, p.z, 14);
+      if (c) {
+        tx = c[0];
+        tz = c[1];
+      }
+      for (let i = 0; i < s.meteorCount; i++) {
+        const a = this.rng() * Math.PI * 2;
+        const r = i === 0 ? 0 : 0.8 + this.rng() * 2.2;
+        const delay = 0.6 + i * 0.16;
+        const mx = tx + Math.sin(a) * r;
+        const mz = tz + Math.cos(a) * r;
+        this.meteors.push({ x: mx, z: mz, delay, total: delay, damage: s.meteorDamage * m, radius: 1.8 });
+        this.events.push({ t: "meteorWarn", x: mx, z: mz, radius: 1.8, delay });
+      }
+      p.spellCd.meteor = s.meteorCooldown;
+    }
+    this.events.push({ t: "spell", id, x: tx, z: tz });
+    // 融合：兩種不同法術在時限內接著放
+    const last = p.lastSpell;
+    if (last && last.id !== id && this.time - last.at <= s.fusionWindow) {
+      const key = fusionKey(last.id, id)!;
+      this.fusion(key, tx, tz);
+      p.lastSpell = null;
+    } else p.lastSpell = { id, at: this.time };
+    return true;
+  }
+
+  private fusion(key: FusionKey, x: number, z: number): void {
+    const s = this.player.stats;
+    const m = s.damageMult * s.fusionMult;
+    const f = FUSIONS[key];
+    this.events.push({ t: "fusion", key, name: f.name, sub: f.sub, x, z });
+    if (key === "fire+chain") {
+      // 烈焰雷暴：大爆炸，再向四周放電弧
+      this.forNear(x, z, 6.5, (e) => {
+        if (Math.hypot(e.x - x, e.z - z) < 5 + e.radius) this.damage(e, 110 * m, "#ffb84d", true);
+      });
+      const others = this.enemies.filter((e) => Math.hypot(e.x - x, e.z - z) < 10).slice(0, 8);
+      for (const e of others) {
+        this.events.push({ t: "chain", pts: [[x, z], [e.x, e.z]], color: 0xffaa33 });
+        this.damage(e, 45 * m, "#ffd27a");
+      }
+      this.events.push({ t: "fireboom", x, z, radius: 5 });
+    } else if (key === "chain+meteor") {
+      // 天罰星隕：雷劈周圍 12 公尺內的魔物，並讓牠們麻痺
+      const p = this.player;
+      const targets = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) < 12).slice(0, 14);
+      for (const e of targets) {
+        this.events.push({ t: "bolt", x: e.x, z: e.z });
+        this.damage(e, 80 * m, "#9fe8ff", true);
+        if (!e.boss) e.stun = Math.max(e.stun, 1.5);
+      }
+    } else {
+      // 熔岩風暴：一大片熔岩
+      this.zones.push({ x, z, r: 4.5, dps: 45 * m, life: 4.5, max: 4.5, kind: "lava", tick: 0 });
+      this.forNear(x, z, 6, (e) => {
+        if (Math.hypot(e.x - x, e.z - z) < 4.5 + e.radius) this.damage(e, 80 * m, "#ff7a3a", true);
+      });
+      this.events.push({ t: "fireboom", x, z, radius: 4.5 });
+    }
+  }
+
+  /** 連鎖閃電：從起點打第一隻，再跳到附近還沒打過的 */
+  private chainFrom(sx: number, sz: number, first: Enemy, jumps: number, damage: number, range: number, color: string): [number, number][] {
+    const pts: [number, number][] = [[sx, sz]];
+    const hit = new Set<number>();
+    let cur: Enemy | null = first;
+    let dmg = damage;
+    for (let i = 0; i <= jumps && cur; i++) {
+      hit.add(cur.id);
+      pts.push([cur.x, cur.z]);
+      this.damage(cur, dmg, color, i === 0);
+      dmg *= 0.88;
+      let next: Enemy | null = null;
+      let bd = range;
+      const from: Enemy = cur;
+      this.forNear(from.x, from.z, range, (e) => {
+        if (hit.has(e.id) || e.hp <= 0) return;
+        const d = Math.hypot(e.x - from.x, e.z - from.z);
+        if (d < bd) {
+          bd = d;
+          next = e;
+        }
+      });
+      cur = next;
+    }
+    return pts;
+  }
+
+  /** 找魔物最密集的地方（附近 3 公尺內最多魔物的那一隻） */
+  private densest(x: number, z: number, range: number): [number, number] | null {
+    let best: Enemy | null = null;
+    let bc = -1;
+    let checked = 0;
+    for (const e of this.enemies) {
+      if (Math.hypot(e.x - x, e.z - z) > range) continue;
+      if (checked++ > 80) break;
+      let c = e.boss ? 6 : 0;
+      this.forNear(e.x, e.z, 3, (o) => {
+        if (Math.hypot(o.x - e.x, o.z - e.z) < 3) c++;
+      });
+      if (c > bc) {
+        bc = c;
+        best = e;
+      }
+    }
+    return best ? [best.x, best.z] : null;
+  }
+
+  // ───────── 時間法則 ─────────
+  /** 換下一個已學會的時間法則 */
+  cycleLaw(): void {
+    const p = this.player;
+    const i = p.laws.indexOf(p.law);
+    p.law = p.laws[(i + 1) % p.laws.length];
+  }
+
+  castLaw(id?: TimeLawId): boolean {
+    const p = this.player;
+    const lawId = id ?? p.law;
+    const def = LAW_BY_ID[lawId];
+    if (this.status !== "running" || !p.laws.includes(lawId) || p.sand < def.cost || this.activeLaw) return false;
+    p.sand -= def.cost;
+    if (lawId === "rewind") {
+      const h = this.history[0];
+      const fromX = p.x;
+      const fromZ = p.z;
+      if (h) {
+        p.x = h.x;
+        p.z = h.z;
+        p.hp = Math.max(p.hp, h.hp);
+      }
+      p.invuln = 1;
+      // 身邊 7 公尺的彈幕消失
+      this.bullets = this.bullets.filter((b) => Math.hypot(b.x - p.x, b.z - p.z) > 7);
+      this.events.push({ t: "rewind", fromX, fromZ, toX: p.x, toZ: p.z });
+      this.events.push({ t: "law", id: lawId, on: true });
+      this.history.length = 0;
+      return true;
+    }
+    this.activeLaw = { id: lawId, t: 0, dur: def.duration * p.stats.lawDuration };
+    if (lawId === "echo") this.echoLog = new Map();
+    this.events.push({ t: "law", id: lawId, on: true });
+    return true;
+  }
+
+  private updateLaw(dt: number): void {
+    const p = this.player;
+    p.sand = Math.min(100, p.sand + dt * 0.6 * p.stats.sandGain);
+    if (p.invuln > 0) p.invuln -= dt;
+    // 倒流的紀錄
+    this.histCd -= dt;
+    if (this.histCd <= 0) {
+      this.histCd = 0.1;
+      this.history.push({ x: p.x, z: p.z, hp: p.hp });
+      if (this.history.length > 30) this.history.shift();
+    }
+    const l = this.activeLaw;
+    if (!l) return;
+    l.t += dt;
+    if (l.t < l.dur) return;
+    this.activeLaw = null;
+    if (l.id === "echo" && this.echoLog) {
+      const log = this.echoLog;
+      this.echoLog = null;
+      let hits = 0;
+      for (const e of this.enemies) {
+        const d = log.get(e.id);
+        if (d) {
+          this.damage(e, d, "#f0a6ff", true);
+          hits++;
+        }
+      }
+      this.events.push({ t: "echo", hits });
+    }
+    this.events.push({ t: "law", id: l.id, on: false });
+  }
+
   update(dt: number): void {
     if (this.status !== "running") return;
     const p = this.player;
     this.time += dt;
+    this.updateLaw(dt);
+    for (const k of ["fire", "chain", "meteor"] as SpellId[]) if (p.spellCd[k] > 0) p.spellCd[k] = Math.max(0, p.spellCd[k] - dt);
 
     // 首領：第 3、6、9 分鐘；第 10 分鐘章末魔王
     if (this.bossIndex < BOSS_TIMES.length && this.time >= BOSS_TIMES[this.bossIndex]) {
@@ -258,6 +637,7 @@ export class Sim {
     this.updateMissiles(dt);
     this.updateBlades(dt);
     this.updateBombs(dt);
+    this.updateSpells(dt);
     this.updateBullets(dt);
     if (this.status !== "running") return;
     this.updateEnemies(dt);
@@ -282,7 +662,7 @@ export class Sim {
       p.dirZ = dz / n;
       p.yaw = Math.atan2(p.dirX, p.dirZ);
     }
-    let speed = p.stats.speed;
+    let speed = p.stats.speed * (this.hasted ? 1.6 : 1);
     if (p.dashing > 0) {
       p.dashing -= dt;
       speed *= p.stats.dashSpeedMult;
@@ -294,9 +674,11 @@ export class Sim {
     if (p.hurtFlash > 0) p.hurtFlash -= dt;
     p.x = clamp(p.x + dx * speed * dt, -MAP_HALF + 1, MAP_HALF - 1);
     p.z = clamp(p.z + dz * speed * dt, -MAP_HALF + 1, MAP_HALF - 1);
+    this.collide(p, p.stats.radius);
   }
 
   private fireWeapons(dt: number): void {
+    if (this.hasted) dt *= 2;
     const p = this.player;
     const s = p.stats;
     // 奧術飛彈：瞄準 16 公尺內最近的魔物
@@ -458,14 +840,62 @@ export class Sim {
     }
   }
 
+  private updateSpells(dt: number): void {
+    // 火球
+    for (let i = this.fireballs.length - 1; i >= 0; i--) {
+      const f = this.fireballs[i];
+      f.x += f.vx * dt;
+      f.z += f.vz * dt;
+      f.life -= dt;
+      let boom = f.life <= 0 || Math.hypot(f.tx - f.x, f.tz - f.z) < 0.4;
+      if (!boom) {
+        this.forNear(f.x, f.z, 1.5, (e) => {
+          if (!boom && Math.hypot(e.x - f.x, e.z - f.z) < e.radius + 0.3) boom = true;
+        });
+      }
+      if (!boom) continue;
+      this.forNear(f.x, f.z, f.radius + 1.5, (e) => {
+        if (Math.hypot(e.x - f.x, e.z - f.z) < f.radius + e.radius) this.damage(e, f.damage, "#ff9a3a", true);
+      });
+      this.zones.push({ x: f.x, z: f.z, r: f.radius * 0.8, dps: f.damage * 0.25, life: 2.5, max: 2.5, kind: "scorch", tick: 0 });
+      this.events.push({ t: "fireboom", x: f.x, z: f.z, radius: f.radius });
+      this.fireballs.splice(i, 1);
+    }
+    // 焦土與熔岩：每 0.5 秒燒一次
+    for (let i = this.zones.length - 1; i >= 0; i--) {
+      const z = this.zones[i];
+      z.life -= dt;
+      z.tick -= dt;
+      if (z.tick <= 0) {
+        z.tick = 0.5;
+        this.forNear(z.x, z.z, z.r + 1.3, (e) => {
+          if (Math.hypot(e.x - z.x, e.z - z.z) < z.r + e.radius) this.damage(e, z.dps * 0.5, "#ff7a3a");
+        });
+      }
+      if (z.life <= 0) this.zones.splice(i, 1);
+    }
+    // 隕石
+    for (let i = this.meteors.length - 1; i >= 0; i--) {
+      const m = this.meteors[i];
+      m.delay -= dt;
+      if (m.delay > 0) continue;
+      this.forNear(m.x, m.z, m.radius + 1.5, (e) => {
+        if (Math.hypot(e.x - m.x, e.z - m.z) < m.radius + e.radius) this.damage(e, m.damage, "#ff4a5a", true);
+      });
+      this.events.push({ t: "meteorHit", x: m.x, z: m.z, radius: m.radius });
+      this.meteors.splice(i, 1);
+    }
+  }
+
   private updateBullets(dt: number): void {
     const p = this.player;
+    const es = this.enemyScale;
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
-      b.x += b.vx * dt;
-      b.z += b.vz * dt;
-      b.life -= dt;
-      if (Math.hypot(p.x - b.x, p.z - b.z) < p.stats.radius + b.radius && p.dashing <= 0) {
+      b.x += b.vx * dt * es;
+      b.z += b.vz * dt * es;
+      b.life -= dt * es;
+      if (Math.hypot(p.x - b.x, p.z - b.z) < p.stats.radius + b.radius && p.dashing <= 0 && p.invuln <= 0) {
         this.hurt(b.damage);
         this.bullets.splice(i, 1);
         if (this.status !== "running") return;
@@ -477,6 +907,7 @@ export class Sim {
 
   private updateEnemies(dt: number): void {
     const p = this.player;
+    const edt = dt * this.enemyScale;
     let contact = 0;
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -486,18 +917,21 @@ export class Sim {
         if (this.status !== "running") return;
         continue;
       }
-      if (e.boss) this.bossAttack(e, dt);
+      if (e.boss) this.bossAttack(e, edt);
       const dx = p.x - e.x;
       const dz = p.z - e.z;
       const d = Math.hypot(dx, dz) || 1;
-      e.x += (dx / d) * e.speed * dt;
-      e.z += (dz / d) * e.speed * dt;
-      e.yaw = Math.atan2(dx, dz);
-      e.phase += dt * e.speed * 2.2;
-      if (d < p.stats.radius + e.radius && p.dashing <= 0) contact += e.damage * dt;
+      if (e.stun > 0) e.stun -= dt;
+      else {
+        e.x += (dx / d) * e.speed * edt;
+        e.z += (dz / d) * e.speed * edt;
+        e.yaw = Math.atan2(dx, dz);
+        e.phase += edt * e.speed * 2.2;
+      }
+      if (d < p.stats.radius + e.radius && p.dashing <= 0 && p.invuln <= 0 && e.stun <= 0) contact += e.damage * edt;
     }
-    // 魔物之間互相推開，不疊成一團
-    for (const e of this.enemies) {
+    // 魔物之間互相推開，不疊成一團（時間停住時不推）
+    if (edt > 0) for (const e of this.enemies) {
       if (e.boss) continue;
       this.forNear(e.x, e.z, e.radius + 1.3, (o) => {
         if (o === e) return;
@@ -513,6 +947,8 @@ export class Sim {
         }
       });
     }
+    // 骷髏和憎惡會被障礙物擋住；幽魂會飄過去，首領太大直接踩過
+    if (edt > 0 && this.colliders.size > 0) for (const e of this.enemies) if (e.kind !== "wraith" && !e.boss) this.collide(e, e.radius * 0.8);
     if (contact > 0) this.hurt(contact, true);
   }
 
@@ -556,17 +992,24 @@ export class Sim {
       const j = Math.floor(this.rng() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
-    const out: UpgradeChoice[] = pool.slice(0, 3).map((u) => ({
-      id: u.id,
-      name: u.name,
-      desc: u.desc,
-      icon: u.icon,
-      kind: u.kind,
-      nextLevel: (p.levels[u.id] ?? 0) + 1,
-      maxLevel: u.maxLevel,
-    }));
+    // 法術一開始就是 1 級，強化後從 2 級算起
+    const base = (id: UpgradeId) => (id === "fire" || id === "chain" || id === "meteor" ? 1 : 0);
+    const unlocks = ["blade", "bomb", "bolt"];
+    const out: UpgradeChoice[] = pool.slice(0, 3).map((u) => {
+      const cur = p.levels[u.id] ?? 0;
+      return {
+        id: u.id,
+        name: u.name,
+        desc: u.desc,
+        icon: u.icon,
+        kind: u.kind,
+        nextLevel: cur + 1 + base(u.id),
+        maxLevel: u.maxLevel + base(u.id),
+        isNew: cur === 0 && (!!u.law || unlocks.includes(u.id)),
+      };
+    });
     if (out.length === 0) {
-      out.push({ id: "spring", name: "生命泉水", desc: "回復 40 點生命。", icon: "⛲", kind: "defense", nextLevel: 1, maxLevel: 1 });
+      out.push({ id: "spring", name: "生命泉水", desc: "回復 40 點生命。", icon: "⛲", kind: "defense", nextLevel: 1, maxLevel: 1, isNew: false });
     }
     return out;
   }
@@ -579,6 +1022,10 @@ export class Sim {
     } else {
       const def = UPGRADE_BY_ID[id];
       const heal = def.apply(p.stats);
+      if (def.law && !p.laws.includes(def.law)) {
+        p.laws.push(def.law);
+        p.law = def.law;
+      }
       p.levels[id] = (p.levels[id] ?? 0) + 1;
       if (heal) p.hp = p.stats.maxHp;
     }
@@ -622,6 +1069,7 @@ export class Sim {
       flash: 0,
       yaw: 0,
       phase: this.rng() * 10,
+      stun: 0,
     });
   }
 
@@ -645,6 +1093,7 @@ export class Sim {
       flash: 0,
       yaw: 0,
       phase: 0,
+      stun: 0,
       boss: { timer: 1.5, pattern: 0, angle: 0, final, tier },
     });
     this.events.push({ t: "boss", name, final });
@@ -685,6 +1134,8 @@ export class Sim {
     this.enemies.splice(i, 1);
     this.stats.kills++;
     const boss = !!e.boss;
+    const pl = this.player;
+    pl.sand = Math.min(100, pl.sand + (boss ? 15 : e.kind === "ghoul" ? 2.5 : 1) * pl.stats.sandGain);
     if (boss) this.stats.bosses++;
     this.events.push({ t: "kill", kind: e.kind, x: e.x, z: e.z, boss });
     if (boss) {
@@ -707,6 +1158,7 @@ export class Sim {
     if (e.hp <= 0) return;
     e.hp -= amount;
     e.flash = 0.12;
+    if (this.echoLog) this.echoLog.set(e.id, (this.echoLog.get(e.id) ?? 0) + amount);
     this.stats.damage += amount;
     this.events.push({ t: "hit", x: e.x, z: e.z, amount, color, big });
   }
