@@ -7,7 +7,7 @@ import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 
 const BASE = `${import.meta.env.BASE_URL}models/`;
 
-export type CharModel = "mage" | "skeletonWarrior" | "skeletonMage";
+export type CharModel = "mage" | "knight" | "skeletonWarrior" | "skeletonMage";
 
 export interface CharLook {
   model: CharModel;
@@ -29,6 +29,23 @@ export const HERO_LOOK: CharLook = {
   height: 1.7,
 };
 
+/** 劍修沈青川：靛藍長袍、白披風、單手劍 */
+export const SHEN_LOOK: CharLook = {
+  model: "knight",
+  show: [...BODY("Knight"), "Knight_Cape", "1H_Sword"],
+  tints: { Knight_Body: 0x6f7fe0, Knight_ArmLeft: 0x7d8ce6, Knight_ArmRight: 0x7d8ce6, Knight_LegLeft: 0x4a5199, Knight_LegRight: 0x4a5199, Knight_Cape: 0xf2f4ff, "1H_Sword": 0xd8f4ff },
+  height: 1.78,
+};
+
+/** 金剛明王法相（融合連招）：巨大的金色身影 */
+export const AVATAR_LOOK: CharLook = {
+  model: "knight",
+  show: [...BODY("Knight"), "Knight_Helmet", "Knight_Cape", "2H_Sword"],
+  tint: 0xffd36a,
+  emissive: 0x8a5a00,
+  height: 5.6,
+};
+
 /** 首領：深淵死靈霸主 */
 export function bossLook(final: boolean): CharLook {
   return {
@@ -43,6 +60,7 @@ export function bossLook(final: boolean): CharLook {
 
 interface Library {
   mage: GLTF;
+  knight: GLTF;
   skeletonWarrior: GLTF;
   skeletonMage: GLTF;
   clips: THREE.AnimationClip[];
@@ -56,9 +74,9 @@ export function loadCharacters(): Promise<Library | null> {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const get = (f: string) => loader.loadAsync(BASE + f);
-  loading = Promise.all([get("mage.glb"), get("skeleton_warrior.glb"), get("skeleton_mage.glb"), get("anims_hero.glb"), get("anims_skel.glb")])
-    .then(([mage, skeletonWarrior, skeletonMage, anims, skel]) => {
-      lib = { mage, skeletonWarrior, skeletonMage, clips: [...anims.animations, ...skel.animations] };
+  loading = Promise.all([get("mage.glb"), get("knight.glb"), get("skeleton_warrior.glb"), get("skeleton_mage.glb"), get("anims_hero.glb"), get("anims_skel.glb")])
+    .then(([mage, knight, skeletonWarrior, skeletonMage, anims, skel]) => {
+      lib = { mage, knight, skeletonWarrior, skeletonMage, clips: [...anims.animations, ...skel.animations] };
       return lib;
     })
     .catch((err) => {
@@ -120,7 +138,7 @@ export class Character {
     } else {
       this.placeholder = true;
       const h = look.height;
-      const color = look.model === "mage" ? 0x7a70e0 : look.tint ?? 0xb05050;
+      const color = look.model === "mage" ? 0x7a70e0 : look.model === "knight" ? 0x6f7fe0 : look.tint ?? 0xb05050;
       const m = new THREE.MeshStandardMaterial({ color, roughness: 0.7 });
       this.mats.push(m);
       this.baseEmissive.push(m.emissive.clone());
@@ -130,6 +148,11 @@ export class Character {
       const head = new THREE.Mesh(new THREE.SphereGeometry(h * 0.13, 10, 8), new THREE.MeshStandardMaterial({ color: look.model === "mage" ? 0xf0c9a0 : 0xd8d2c2 }));
       head.position.y = h * 0.72;
       this.root.add(body, head);
+      if (look.model === "knight") {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, h * 0.5, 0.02), new THREE.MeshStandardMaterial({ color: 0xd8f4ff }));
+        blade.position.set(h * 0.25, h * 0.45, h * 0.1);
+        this.root.add(blade);
+      }
       if (look.model === "mage") {
         const hat = new THREE.Mesh(new THREE.ConeGeometry(h * 0.16, h * 0.3, 8), m);
         hat.position.y = h * 0.92;
@@ -204,6 +227,15 @@ export class Character {
       this.flash -= dt;
       const k = Math.max(0, this.flash / 0.18);
       this.mats.forEach((m, i) => m.emissive.copy(this.baseEmissive[i]).lerp(this.flashColor, k * 0.85));
+    }
+  }
+
+  /** 變成半透明發光（法相用） */
+  ghostly(opacity: number): void {
+    for (const m of this.mats) {
+      m.transparent = true;
+      m.opacity = opacity;
+      m.depthWrite = false;
     }
   }
 

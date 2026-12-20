@@ -12,10 +12,12 @@ export interface Records {
 
 export interface Settings {
   muted: boolean;
+  /** 上次選的主角 */
+  hero: "eri" | "shen";
 }
 
 const DEFAULT_RECORDS: Records = { bestTime: 0, maxKills: 0, maxLevel: 1, clears: 0, bossKills: 0, runs: 0 };
-const DEFAULT_SETTINGS: Settings = { muted: false };
+const DEFAULT_SETTINGS: Settings = { muted: false, hero: "eri" };
 
 function read<T>(field: string, def: T): T {
   try {

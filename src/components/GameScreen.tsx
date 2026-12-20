@@ -8,9 +8,11 @@ import { Joystick } from "./Joystick";
 import { LevelUpModal } from "./LevelUpModal";
 import { ResultModal, type RunResult } from "./ResultModal";
 import { HelpModal } from "./HelpModal";
-import { LAW_BY_ID, SPELL_BY_ID, type SpellId } from "../game/data/magic";
+import { LAW_BY_ID, SPELL_BY_ID } from "../game/data/magic";
+import type { HeroId } from "../game/data/heroes";
 
 interface Props {
+  hero: HeroId;
   sfx: Sfx;
   muted: boolean;
   onToggleMute: () => void;
@@ -23,9 +25,19 @@ const WEAPON_ICON: Record<string, { icon: string; name: string }> = {
   blade: { icon: "🌀", name: "迴旋飛刃" },
   bomb: { icon: "💣", name: "符文爆彈" },
   bolt: { icon: "⚡", name: "天雷咒" },
+  aura_shen: { icon: "◎", name: "煞氣護體" },
+  sword: { icon: "🗡", name: "青霄劍陣" },
+  formation: { icon: "☯", name: "逆轉五行陣" },
+  shield: { icon: "🛡", name: "五蘊神光護罩" },
+  talisman: { icon: "📜", name: "定神符" },
+  evo_missile: { icon: "🌌", name: "星河魔彈（進化）" },
+  evo_sword: { icon: "⚔", name: "百八劍陣（進化）" },
+  evo_blade: { icon: "☸", name: "九天輪刃（進化）" },
+  evo_bolt: { icon: "🌩", name: "九霄神雷（進化）" },
+  evo_aura: { icon: "🔆", name: "五蘊神光（進化）" },
 };
 
-export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
+export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GameView | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -85,7 +97,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
       .then(({ GameView }) => {
         if (disposed || !hostRef.current) return;
         try {
-          view = new GameView(hostRef.current, new Sim(), { onHud: setHud, onEvent }, sfx);
+          view = new GameView(hostRef.current, new Sim(hero), { onHud: setHud, onEvent }, sfx);
           viewRef.current = view;
           exposeTest(view);
           setLoading(false);
@@ -138,7 +150,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
   const restart = () => {
     const view = viewRef.current;
     if (!view) return;
-    view.reset(new Sim());
+    view.reset(new Sim(hero));
     setResult(null);
     setChoices(null);
     setPaused(false);
@@ -184,7 +196,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
               </div>
               <div className="hud-weapons">
                 {h.weapons.map((w) => (
-                  <div key={w.id} className="hud-weapon" title={`${WEAPON_ICON[w.id]?.name} Lv ${w.level}`}>
+                  <div key={w.id} className={`hud-weapon ${w.id.startsWith("evo_") ? "evo" : ""}`} title={`${WEAPON_ICON[w.id]?.name} Lv ${w.level}`}>
                     <span>{WEAPON_ICON[w.id]?.icon}</span>
                     <small>{w.level}</small>
                   </div>
@@ -227,7 +239,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
           )}
 
           <div className="spell-row">
-            {h.spells.map((sp) => {
+            {h.spells.map((sp, i) => {
               const def = SPELL_BY_ID[sp.id];
               const comboReady = h.combo && h.combo.id !== sp.id && sp.cd <= 0;
               return (
@@ -236,7 +248,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
                   className={`spell-btn ${sp.cd > 0 ? "cooling" : ""} ${comboReady ? "combo" : ""}`}
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    viewRef.current?.castSpell(sp.id as SpellId);
+                    viewRef.current?.castSlot(i);
                   }}
                   aria-label={def.name}
                   title={`${def.name}：${def.desc}`}
@@ -252,7 +264,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
           {h.combo && (
             <div className="combo-bar">
               <span>
-                {SPELL_BY_ID[h.combo.id].icon} 換另一種法術＝融合！
+                {SPELL_BY_ID[h.combo.id].icon} 接另一招＝融合！
               </span>
               <div className="combo-track">
                 <div className="combo-fill" style={{ width: `${(h.combo.left / h.combo.window) * 100}%` }} />
@@ -314,7 +326,7 @@ export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
             {!touch && <kbd>空白鍵</kbd>}
           </button>
 
-          {!touch && <div className="key-hint">WASD 移動・空白鍵 衝刺・1／2／3 法術・T 時間法則（R 換）・Q／E 或拖曳滑鼠 轉鏡頭・P 暫停</div>}
+          {!touch && <div className="key-hint">WASD 移動・空白鍵 衝刺・1／2／3 招式・T 時間法則（R 換）・Q／E 或拖曳滑鼠 轉鏡頭・P 暫停</div>}
         </>
       )}
 

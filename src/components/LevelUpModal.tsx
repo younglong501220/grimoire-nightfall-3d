@@ -17,15 +17,15 @@ export function LevelUpModal({ level, choices, onChoose }: { level: number; choi
     <div className="modal-back levelup-back">
       <div className="levelup">
         <div className="levelup-title">升級！Lv {level}</div>
-        <div className="levelup-sub">選一項魔法強化</div>
+        <div className="levelup-sub">{choices.some((c) => c.evolve) ? "武器可以進化了！" : "選一項強化"}</div>
         <div className="levelup-cards">
           {choices.map((c, i) => (
-            <button key={c.id} className={`up-card ${c.kind}`} onClick={() => onChoose(c.id)}>
+            <button key={c.id} className={`up-card ${c.kind} ${c.evolve ? "evolve" : ""}`} onClick={() => onChoose(c.id)}>
               <div className="up-icon">{c.icon}</div>
               <div className="up-body">
                 <div className="up-name">
                   {c.name}
-                  <span className="up-lv">{c.isNew ? "新！" : c.maxLevel === 1 ? "" : `Lv ${c.nextLevel}`}</span>
+                  <span className="up-lv">{c.evolve ? "進化" : c.isNew ? "新！" : c.maxLevel === 1 ? "" : `Lv ${c.nextLevel}`}</span>
                 </div>
                 <div className="up-desc">{c.desc}</div>
                 <div className="up-kind">

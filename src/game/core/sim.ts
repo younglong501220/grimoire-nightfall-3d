@@ -3,10 +3,12 @@
 import { BASE_STATS, UPGRADES, UPGRADE_BY_ID, type PlayerStats, type UpgradeDef, type UpgradeId } from "../data/upgrades";
 import { BOSS_TIMES, CHAPTER_LENGTH, ENEMIES, type EnemyKind } from "../data/enemies";
 import { FUSIONS, LAW_BY_ID, fusionKey, type FusionKey, type SpellId, type TimeLawId } from "../data/magic";
+import { HEROES, type HeroId } from "../data/heroes";
 
 export const MAP_HALF = 70;
 
 export interface Player {
+  hero: HeroId;
   x: number;
   z: number;
   hp: number;
@@ -37,6 +39,15 @@ export interface Player {
   law: TimeLawId;
   /** 倒流之後短暫無敵 */
   invuln: number;
+  swordCd: number;
+  swordAngle: number;
+  /** 齊射出去的飛劍數（環身的暫時少幾把） */
+  swordsOut: number;
+  swordOrbitCd: number;
+  formationCd: number;
+  talismanCd: number;
+  shieldReady: boolean;
+  shieldCd: number;
 }
 
 export interface ActiveLaw {
@@ -92,6 +103,36 @@ export interface Missile {
   life: number;
   pierce: number;
   hit: number[];
+  /** arcane 奧術飛彈、sword 齊射的飛劍、feather 天鵬金羽 */
+  kind: "arcane" | "sword" | "feather";
+  home?: boolean;
+  homeCd?: number;
+}
+
+export interface Ghost {
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  damage: number;
+  life: number;
+  hit: number[];
+}
+
+export interface Pillar {
+  x: number;
+  z: number;
+  delay: number;
+  damage: number;
+}
+
+export interface Talisman {
+  x: number;
+  z: number;
+  target: number;
+  damage: number;
+  stun: number;
+  life: number;
 }
 
 export interface Blade {
@@ -138,7 +179,7 @@ export interface Zone {
   dps: number;
   life: number;
   max: number;
-  kind: "scorch" | "lava";
+  kind: "scorch" | "lava" | "formation";
   tick: number;
 }
 
@@ -193,6 +234,14 @@ export type SimEvent =
   | { t: "law"; id: TimeLawId; on: boolean }
   | { t: "rewind"; fromX: number; fromZ: number; toX: number; toZ: number }
   | { t: "echo"; hits: number }
+  | { t: "ghostboom"; x: number; z: number; radius: number }
+  | { t: "press"; x: number; z: number; radius: number; big?: boolean }
+  | { t: "pillar"; x: number; z: number }
+  | { t: "shield"; x: number; z: number }
+  | { t: "talismanHit"; x: number; z: number }
+  | { t: "volley" }
+  | { t: "heal"; amount: number }
+  | { t: "avatar"; x: number; z: number }
   | { t: "victory" }
   | { t: "gameover" };
 
@@ -208,6 +257,7 @@ export interface UpgradeChoice {
   nextLevel: number;
   /** 新學會的武器或時間法則 */
   isNew: boolean;
+  evolve?: boolean;
   maxLevel: number;
 }
 
@@ -230,6 +280,9 @@ export class Sim {
   blades: Blade[] = [];
   bombs: Bomb[] = [];
   fireballs: Fireball[] = [];
+  ghosts: Ghost[] = [];
+  pillars: Pillar[] = [];
+  talismans: Talisman[] = [];
   zones: Zone[] = [];
   meteors: Meteor[] = [];
   activeLaw: ActiveLaw | null = null;
@@ -258,10 +311,21 @@ export class Sim {
   /** 時痕：記錄期間每隻魔物受到的傷害 */
   private echoLog: Map<number, number> | null = null;
 
-  constructor(rng: () => number = Math.random) {
+  /** 金剛明王：還要砸幾下 */
+  private avatarSlams: { x: number; z: number; t: number; left: number } | null = null;
+
+  constructor(hero: HeroId = "eri", rng: () => number = Math.random) {
     this.rng = rng;
     const stats = { ...BASE_STATS };
+    const h = HEROES[hero];
+    stats.maxHp = h.maxHp;
+    stats.speed = h.speed;
+    if (hero === "shen") {
+      stats.missileLevel = 0;
+      stats.swordLevel = 1;
+    }
     this.player = {
+      hero,
       x: 0,
       z: -9,
       hp: stats.maxHp,
@@ -282,12 +346,20 @@ export class Sim {
       hurtFlash: 0,
       stats,
       levels: {},
-      spellCd: { fire: 0, chain: 0.5, meteor: 1.5 },
+      spellCd: { fire: 0, chain: 0.5, meteor: 1.5, ghost: 0, press: 0.5, quake: 1.5 },
       lastSpell: null,
       sand: 30,
       laws: ["slow"],
       law: "slow",
       invuln: 0,
+      swordCd: 1,
+      swordAngle: 0,
+      swordsOut: 0,
+      swordOrbitCd: 0,
+      formationCd: 2,
+      talismanCd: 1,
+      shieldReady: true,
+      shieldCd: 0,
     };
   }
 
@@ -394,7 +466,7 @@ export class Sim {
     return this.activeLaw?.id === "haste";
   }
 
-  // ───────── 艾璃的法術 ─────────
+  // ───────── 主角的三招（艾璃：法術；沈青川：功法）─────────
   castSpell(id: SpellId): boolean {
     const p = this.player;
     if (this.status !== "running" || p.spellCd[id] > 0) return false;
@@ -419,7 +491,7 @@ export class Sim {
       tx = first.x;
       tz = first.z;
       p.spellCd.chain = s.chainCooldown;
-    } else {
+    } else if (id === "meteor") {
       const c = this.densest(p.x, p.z, 14);
       if (c) {
         tx = c[0];
@@ -435,6 +507,35 @@ export class Sim {
         this.events.push({ t: "meteorWarn", x: mx, z: mz, radius: 1.8, delay });
       }
       p.spellCd.meteor = s.meteorCooldown;
+    } else if (id === "ghost") {
+      const t = this.nearestEnemy(p.x, p.z, 16);
+      const a = t ? Math.atan2(t.x - p.x, t.z - p.z) : p.yaw;
+      this.ghosts.push({ x: p.x, z: p.z, vx: Math.sin(a) * 12, vz: Math.cos(a) * 12, damage: s.ghostDamage * m, life: 1.1, hit: [] });
+      tx = p.x + Math.sin(a) * 13;
+      tz = p.z + Math.cos(a) * 13;
+      p.spellCd.ghost = s.ghostCooldown;
+    } else if (id === "press") {
+      this.pressWave(p.x, p.z, s.pressRadius, s.pressDamage * m, 0.4);
+      tx = p.x;
+      tz = p.z;
+      p.spellCd.press = s.pressCooldown;
+    } else if (id === "quake") {
+      const near = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) < 11).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
+      for (let i = 0; i < s.quakeCount; i++) {
+        const e = near[i];
+        let px: number;
+        let pz: number;
+        if (e) {
+          px = e.x;
+          pz = e.z;
+        } else {
+          const a = p.yaw + (i - s.quakeCount / 2) * 0.35;
+          px = p.x + Math.sin(a) * (3 + i * 0.6);
+          pz = p.z + Math.cos(a) * (3 + i * 0.6);
+        }
+        this.pillars.push({ x: px, z: pz, delay: 0.15 + i * 0.08, damage: s.quakeDamage * m });
+      }
+      p.spellCd.quake = s.quakeCooldown;
     }
     this.events.push({ t: "spell", id, x: tx, z: tz });
     // 融合：兩種不同法術在時限內接著放
@@ -472,6 +573,35 @@ export class Sim {
         this.damage(e, 80 * m, "#9fe8ff", true);
         if (!e.boss) e.stun = Math.max(e.stun, 1.5);
       }
+    } else if (key === "ghost+press") {
+      // 魔道血祭：血霧爆開，吸回生命
+      const p = this.player;
+      let total = 0;
+      this.forNear(p.x, p.z, 8, (e) => {
+        if (Math.hypot(e.x - p.x, e.z - p.z) < 6.5 + e.radius) {
+          const d = 120 * m;
+          this.damage(e, d, "#ff4a6a", true);
+          total += d;
+        }
+      });
+      const heal = Math.min(p.stats.maxHp - p.hp, 10 + total * 0.03);
+      if (heal > 0) {
+        p.hp += heal;
+        this.events.push({ t: "heal", amount: heal });
+      }
+      this.events.push({ t: "press", x: p.x, z: p.z, radius: 6.5, big: true });
+    } else if (key === "press+quake") {
+      // 金剛明王：法相現身，連砸三下
+      const p = this.player;
+      this.avatarSlams = { x: p.x, z: p.z, t: 0.35, left: 3 };
+      this.events.push({ t: "avatar", x: p.x, z: p.z });
+    } else if (key === "ghost+quake") {
+      // 天鵬羽刃：72 片金羽
+      const p = this.player;
+      for (let i = 0; i < 72; i++) {
+        const a = (i / 72) * Math.PI * 2;
+        this.missiles.push({ x: p.x, z: p.z, vx: Math.sin(a) * 13, vz: Math.cos(a) * 13, damage: 40 * m, life: 1.2, pierce: 3, hit: [], kind: "feather" });
+      }
     } else {
       // 熔岩風暴：一大片熔岩
       this.zones.push({ x, z, r: 4.5, dps: 45 * m, life: 4.5, max: 4.5, kind: "lava", tick: 0 });
@@ -480,6 +610,23 @@ export class Sim {
       });
       this.events.push({ t: "fireboom", x, z, radius: 4.5 });
     }
+  }
+
+  /** 震盪波：傷害並把魔物往外推 */
+  private pressWave(x: number, z: number, radius: number, damage: number, stun: number): void {
+    this.forNear(x, z, radius + 1.5, (e) => {
+      const dx = e.x - x;
+      const dz = e.z - z;
+      const d = Math.hypot(dx, dz) || 0.01;
+      if (d > radius + e.radius) return;
+      this.damage(e, damage, "#ffd36a", true);
+      if (e.boss) return;
+      const push = Math.min(3.5, radius - d + 1.5);
+      e.x += (dx / d) * push;
+      e.z += (dz / d) * push;
+      e.stun = Math.max(e.stun, stun);
+    });
+    this.events.push({ t: "press", x, z, radius });
   }
 
   /** 連鎖閃電：從起點打第一隻，再跳到附近還沒打過的 */
@@ -603,7 +750,18 @@ export class Sim {
     const p = this.player;
     this.time += dt;
     this.updateLaw(dt);
-    for (const k of ["fire", "chain", "meteor"] as SpellId[]) if (p.spellCd[k] > 0) p.spellCd[k] = Math.max(0, p.spellCd[k] - dt);
+    for (const k of Object.keys(p.spellCd) as SpellId[]) if (p.spellCd[k] > 0) p.spellCd[k] = Math.max(0, p.spellCd[k] - dt);
+    if (this.avatarSlams) {
+      const a = this.avatarSlams;
+      a.t -= dt;
+      if (a.t <= 0) {
+        const m = p.stats.damageMult * p.stats.fusionMult;
+        this.pressWave(p.x, p.z, 7.5, 95 * m, 2);
+        a.left--;
+        a.t = 0.55;
+        if (a.left <= 0) this.avatarSlams = null;
+      }
+    }
 
     // 首領：第 3、6、9 分鐘；第 10 分鐘章末魔王
     if (this.bossIndex < BOSS_TIMES.length && this.time >= BOSS_TIMES[this.bossIndex]) {
@@ -683,7 +841,7 @@ export class Sim {
     const s = p.stats;
     // 奧術飛彈：瞄準 16 公尺內最近的魔物
     p.missileCd -= dt;
-    if (p.missileCd <= 0) {
+    if (s.missileLevel > 0 && p.missileCd <= 0) {
       const target = this.nearestEnemy(p.x, p.z, 16);
       if (target) {
         p.missileCd = s.missileCooldown;
@@ -700,12 +858,83 @@ export class Sim {
             life: 2.2,
             pierce: s.missilePierce,
             hit: [],
+            kind: "arcane",
+            home: s.evoMissile,
+            homeCd: 0,
           });
         }
         this.events.push({ t: "shoot", x: p.x, z: p.z, tx: target.x, tz: target.z });
       } else {
         p.missileCd = 0.1;
       }
+    }
+    // 青霄劍陣：環身飛劍碰到就斬；定時朝敵人齊射
+    if (s.swordLevel > 0) {
+      p.swordAngle += dt * (s.evoSword ? 3.2 : 2.4);
+      p.swordOrbitCd -= dt;
+      if (p.swordOrbitCd <= 0) {
+        p.swordOrbitCd = 0.35;
+        const n = s.swordCount - p.swordsOut;
+        const rings = s.evoSword ? [1.6, 2.5] : [1.7];
+        for (const r of rings) {
+          const per = s.evoSword ? Math.ceil(n / 2) : n;
+          for (let i = 0; i < per; i++) {
+            const a = p.swordAngle * (r > 2 ? -1 : 1) + (i / Math.max(1, per)) * Math.PI * 2;
+            const sx = p.x + Math.sin(a) * r;
+            const sz = p.z + Math.cos(a) * r;
+            this.forNear(sx, sz, 1.4, (e) => {
+              if (Math.hypot(e.x - sx, e.z - sz) < e.radius + 0.35) this.damage(e, s.swordOrbitDamage * s.damageMult, "#bfefff");
+            });
+          }
+        }
+      }
+      p.swordCd -= dt;
+      if (p.swordCd <= 0) {
+        const targets = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) < 13).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
+        if (targets.length > 0) {
+          p.swordCd = s.swordCooldown;
+          const n = Math.min(s.swordCount, 3 + (s.evoSword ? 6 : s.swordLevel));
+          for (let i = 0; i < n; i++) {
+            const t = targets[i % targets.length];
+            const a = Math.atan2(t.x - p.x, t.z - p.z) + (i >= targets.length ? (this.rng() - 0.5) * 0.4 : 0);
+            this.missiles.push({ x: p.x, z: p.z, vx: Math.sin(a) * 16, vz: Math.cos(a) * 16, damage: s.swordDamage * s.damageMult, life: 0.9, pierce: 3, hit: [], kind: "sword", home: true, homeCd: 0 });
+          }
+          p.swordsOut = Math.min(s.swordCount, n);
+          this.events.push({ t: "volley" });
+        } else p.swordCd = 0.2;
+      }
+      if (p.swordsOut > 0 && p.swordCd < s.swordCooldown - 0.9) p.swordsOut = 0;
+    }
+    // 逆轉五行陣
+    if (s.formationLevel > 0) {
+      p.formationCd -= dt;
+      if (p.formationCd <= 0) {
+        p.formationCd = s.formationCooldown;
+        const count = s.formationLevel >= 4 ? 2 : 1;
+        for (let i = 0; i < count; i++) {
+          const c = this.densest(p.x, p.z, 10) ?? [p.x + p.dirX * 3, p.z + p.dirZ * 3];
+          const off = i === 0 ? 0 : 3.5;
+          this.zones.push({ x: c[0] + off, z: c[1], r: s.formationRadius, dps: s.formationDps * s.damageMult, life: 4, max: 4, kind: "formation", tick: 0 });
+        }
+      }
+    }
+    // 定神符：射向附近血最多的魔物
+    if (s.talismanLevel > 0) {
+      p.talismanCd -= dt;
+      if (p.talismanCd <= 0) {
+        const near = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) < 12 && e.stun <= 0).sort((a, b) => b.hp - a.hp);
+        if (near.length > 0) {
+          p.talismanCd = s.talismanCooldown;
+          for (let i = 0; i < Math.min(s.talismanCount, near.length); i++) {
+            this.talismans.push({ x: p.x, z: p.z, target: near[i].id, damage: s.talismanDamage * s.damageMult, stun: s.talismanStun, life: 2 });
+          }
+        } else p.talismanCd = 0.3;
+      }
+    }
+    // 五蘊神光護罩再生
+    if (s.shieldLevel > 0 && !p.shieldReady) {
+      p.shieldCd -= dt;
+      if (p.shieldCd <= 0) p.shieldReady = true;
     }
     // 迴旋飛刃
     if (s.bladeLevel > 0) {
@@ -741,6 +970,11 @@ export class Sim {
           const e = pool.splice(j, 1)[0];
           this.events.push({ t: "bolt", x: e.x, z: e.z });
           this.damage(e, s.boltDamage * s.damageMult, "#c084fc", true);
+          if (s.evoBolt) {
+            if (!e.boss) e.stun = Math.max(e.stun, 0.6);
+            const pts = this.chainFrom(e.x, e.z, e, 3, s.boltDamage * s.damageMult * 0.5, 5, "#d8b4fe");
+            this.events.push({ t: "chain", pts: pts.slice(1), color: 0xc084fc });
+          }
         }
       }
     }
@@ -763,6 +997,34 @@ export class Sim {
   private updateMissiles(dt: number): void {
     for (let i = this.missiles.length - 1; i >= 0; i--) {
       const m = this.missiles[i];
+      if (m.home) {
+        m.homeCd = (m.homeCd ?? 0) - dt;
+        if (m.homeCd <= 0) {
+          m.homeCd = 0.1;
+          let best: Enemy | null = null;
+          let bd = 7;
+          this.forNear(m.x, m.z, 7, (e) => {
+            if (m.hit.includes(e.id)) return;
+            const d = Math.hypot(e.x - m.x, e.z - m.z);
+            if (d < bd) {
+              bd = d;
+              best = e;
+            }
+          });
+          const t = best as Enemy | null;
+          if (t) {
+            const sp = Math.hypot(m.vx, m.vz);
+            const dx = t.x - m.x;
+            const dz = t.z - m.z;
+            const d = Math.hypot(dx, dz) || 1;
+            m.vx = m.vx * 0.5 + (dx / d) * sp * 0.5;
+            m.vz = m.vz * 0.5 + (dz / d) * sp * 0.5;
+            const k = sp / (Math.hypot(m.vx, m.vz) || 1);
+            m.vx *= k;
+            m.vz *= k;
+          }
+        }
+      }
       m.x += m.vx * dt;
       m.z += m.vz * dt;
       m.life -= dt;
@@ -771,7 +1033,7 @@ export class Sim {
         if (spent || m.hit.includes(e.id)) return;
         if (Math.hypot(e.x - m.x, e.z - m.z) < e.radius + 0.15) {
           m.hit.push(e.id);
-          this.damage(e, m.damage, "#7dd3fc", m.pierce > 1);
+          this.damage(e, m.damage, m.kind === "sword" ? "#bfefff" : m.kind === "feather" ? "#ffe9a0" : "#7dd3fc", m.pierce > 1);
           m.pierce--;
           if (m.pierce <= 0) spent = true;
         }
@@ -861,6 +1123,59 @@ export class Sim {
       this.events.push({ t: "fireboom", x: f.x, z: f.z, radius: f.radius });
       this.fireballs.splice(i, 1);
     }
+    // 幽冥鬼首：直線咬穿，最後炸開
+    for (let i = this.ghosts.length - 1; i >= 0; i--) {
+      const g = this.ghosts[i];
+      g.x += g.vx * dt;
+      g.z += g.vz * dt;
+      g.life -= dt;
+      this.forNear(g.x, g.z, 2, (e) => {
+        if (g.hit.includes(e.id)) return;
+        if (Math.hypot(e.x - g.x, e.z - g.z) < e.radius + 0.8) {
+          g.hit.push(e.id);
+          this.damage(e, g.damage * 0.6, "#6dff9a", true);
+        }
+      });
+      if (g.life > 0) continue;
+      this.forNear(g.x, g.z, 4.5, (e) => {
+        if (Math.hypot(e.x - g.x, e.z - g.z) < 3 + e.radius) this.damage(e, g.damage, "#6dff9a", true);
+      });
+      this.events.push({ t: "ghostboom", x: g.x, z: g.z, radius: 3 });
+      this.ghosts.splice(i, 1);
+    }
+    // 真龍地裂的光柱
+    for (let i = this.pillars.length - 1; i >= 0; i--) {
+      const pl = this.pillars[i];
+      pl.delay -= dt;
+      if (pl.delay > 0) continue;
+      this.forNear(pl.x, pl.z, 2.5, (e) => {
+        if (Math.hypot(e.x - pl.x, e.z - pl.z) < 1.3 + e.radius) this.damage(e, pl.damage, "#ffb02e", true);
+      });
+      this.events.push({ t: "pillar", x: pl.x, z: pl.z });
+      this.pillars.splice(i, 1);
+    }
+    // 定神符
+    for (let i = this.talismans.length - 1; i >= 0; i--) {
+      const t = this.talismans[i];
+      t.life -= dt;
+      const e = this.enemies.find((x) => x.id === t.target);
+      if (!e || t.life <= 0) {
+        this.talismans.splice(i, 1);
+        continue;
+      }
+      const dx = e.x - t.x;
+      const dz = e.z - t.z;
+      const d = Math.hypot(dx, dz);
+      if (d < e.radius + 0.3) {
+        this.damage(e, t.damage, "#ffe066", true);
+        e.stun = Math.max(e.stun, e.boss ? t.stun * 0.3 : t.stun);
+        this.events.push({ t: "talismanHit", x: e.x, z: e.z });
+        this.talismans.splice(i, 1);
+        continue;
+      }
+      t.x += (dx / d) * 16 * dt;
+      t.z += (dz / d) * 16 * dt;
+    }
     // 焦土與熔岩：每 0.5 秒燒一次
     for (let i = this.zones.length - 1; i >= 0; i--) {
       const z = this.zones[i];
@@ -869,7 +1184,7 @@ export class Sim {
       if (z.tick <= 0) {
         z.tick = 0.5;
         this.forNear(z.x, z.z, z.r + 1.3, (e) => {
-          if (Math.hypot(e.x - z.x, e.z - z.z) < z.r + e.radius) this.damage(e, z.dps * 0.5, "#ff7a3a");
+          if (Math.hypot(e.x - z.x, e.z - z.z) < z.r + e.radius) this.damage(e, z.dps * 0.5, z.kind === "formation" ? "#b6f5c8" : "#ff7a3a");
         });
       }
       if (z.life <= 0) this.zones.splice(i, 1);
@@ -895,7 +1210,12 @@ export class Sim {
       b.x += b.vx * dt * es;
       b.z += b.vz * dt * es;
       b.life -= dt * es;
-      if (Math.hypot(p.x - b.x, p.z - b.z) < p.stats.radius + b.radius && p.dashing <= 0 && p.invuln <= 0) {
+      const bd = Math.hypot(p.x - b.x, p.z - b.z);
+      if (p.stats.evoAura && bd < p.stats.auraRadius) {
+        this.bullets.splice(i, 1);
+        continue;
+      }
+      if (bd < p.stats.radius + b.radius && p.dashing <= 0 && p.invuln <= 0) {
         this.hurt(b.damage);
         this.bullets.splice(i, 1);
         if (this.status !== "running") return;
@@ -923,8 +1243,10 @@ export class Sim {
       const d = Math.hypot(dx, dz) || 1;
       if (e.stun > 0) e.stun -= dt;
       else {
-        e.x += (dx / d) * e.speed * edt;
-        e.z += (dz / d) * e.speed * edt;
+        let sp = e.speed;
+        for (const z of this.zones) if (z.kind === "formation" && Math.abs(e.x - z.x) < z.r && Math.abs(e.z - z.z) < z.r && Math.hypot(e.x - z.x, e.z - z.z) < z.r) sp *= 0.4;
+        e.x += (dx / d) * sp * edt;
+        e.z += (dz / d) * sp * edt;
         e.yaw = Math.atan2(dx, dz);
         e.phase += edt * e.speed * 2.2;
       }
@@ -987,14 +1309,18 @@ export class Sim {
 
   rollChoices(): UpgradeChoice[] {
     const p = this.player;
-    const pool = UPGRADES.filter((u) => (p.levels[u.id] ?? 0) < u.maxLevel);
+    const ok = (u: UpgradeDef) => (p.levels[u.id] ?? 0) < u.maxLevel && (!u.hero || u.hero === p.hero) && (!u.req || u.req(p.stats, p.levels));
+    const evos = UPGRADES.filter((u) => u.evolve && ok(u));
+    const pool = UPGRADES.filter((u) => !u.evolve && ok(u));
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
+    // 能進化時，進化卡一定出現在第一張
+    if (evos.length > 0) pool.unshift(evos[0]);
     // 法術一開始就是 1 級，強化後從 2 級算起
-    const base = (id: UpgradeId) => (id === "fire" || id === "chain" || id === "meteor" ? 1 : 0);
-    const unlocks = ["blade", "bomb", "bolt"];
+    const base = (id: UpgradeId) => (["fire", "chain", "meteor", "ghost", "press", "quake"].includes(id) ? 1 : 0);
+    const unlocks = ["blade", "bomb", "bolt", "missile", "formation", "shield", "talisman"];
     const out: UpgradeChoice[] = pool.slice(0, 3).map((u) => {
       const cur = p.levels[u.id] ?? 0;
       return {
@@ -1005,7 +1331,8 @@ export class Sim {
         kind: u.kind,
         nextLevel: cur + 1 + base(u.id),
         maxLevel: u.maxLevel + base(u.id),
-        isNew: cur === 0 && (!!u.law || unlocks.includes(u.id)),
+        isNew: cur === 0 && (!!u.law || unlocks.includes(u.id) || (u.id === "sword" && p.stats.swordLevel === 0)),
+        evolve: !!u.evolve,
       };
     });
     if (out.length === 0) {
@@ -1165,6 +1492,19 @@ export class Sim {
 
   private hurt(amount: number, contact = false): void {
     const p = this.player;
+    // 五蘊神光護罩擋下這一下，傷害反彈給最近的魔物
+    if (p.stats.shieldLevel > 0 && p.shieldReady) {
+      p.shieldReady = false;
+      p.shieldCd = p.stats.shieldCooldown;
+      p.invuln = Math.max(p.invuln, 0.4);
+      const t = this.nearestEnemy(p.x, p.z, 10);
+      if (t) {
+        this.damage(t, p.stats.shieldReflect * p.stats.damageMult, "#e8d4ff", true);
+        this.events.push({ t: "chain", pts: [[p.x, p.z], [t.x, t.z]], color: 0xe0c8ff });
+      }
+      this.events.push({ t: "shield", x: p.x, z: p.z });
+      return;
+    }
     p.hp -= amount;
     if (!contact || p.hurtFlash <= 0) {
       p.hurtFlash = 0.25;

@@ -1,3 +1,5 @@
+import type { HeroId } from "./heroes";
+
 // 法師的能力值與升級選項。數值沿用 2D 極限倖存者（像素換算成公尺：40 像素 ≈ 1 公尺）。
 export interface PlayerStats {
   radius: number;
@@ -50,6 +52,41 @@ export interface PlayerStats {
   /** 時之砂累積倍率、時間法則持續倍率 */
   sandGain: number;
   lawDuration: number;
+  // 自動武器：奧術飛彈、青霄劍陣（兩位主角各自開場有一種，另一種可升級學到）
+  missileLevel: number;
+  swordLevel: number;
+  swordCount: number;
+  swordDamage: number;
+  swordCooldown: number;
+  swordOrbitDamage: number;
+  // 真靈篇的流派武器（兩位主角都能學）
+  formationLevel: number;
+  formationRadius: number;
+  formationDps: number;
+  formationCooldown: number;
+  shieldLevel: number;
+  shieldCooldown: number;
+  shieldReflect: number;
+  talismanLevel: number;
+  talismanCount: number;
+  talismanCooldown: number;
+  talismanStun: number;
+  talismanDamage: number;
+  // 沈青川的三招
+  ghostDamage: number;
+  ghostCooldown: number;
+  pressDamage: number;
+  pressRadius: number;
+  pressCooldown: number;
+  quakeDamage: number;
+  quakeCount: number;
+  quakeCooldown: number;
+  // 武器進化
+  evoMissile: boolean;
+  evoSword: boolean;
+  evoBlade: boolean;
+  evoBolt: boolean;
+  evoAura: boolean;
   /** 經驗晶石吸取範圍 */
   magnet: number;
   // 衝刺（0.2 秒無敵）
@@ -99,6 +136,37 @@ export const BASE_STATS: PlayerStats = {
   fusionWindow: 2.5,
   sandGain: 1,
   lawDuration: 1,
+  missileLevel: 1,
+  swordLevel: 0,
+  swordCount: 3,
+  swordDamage: 24,
+  swordCooldown: 2.2,
+  swordOrbitDamage: 8,
+  formationLevel: 0,
+  formationRadius: 2.6,
+  formationDps: 14,
+  formationCooldown: 5,
+  shieldLevel: 0,
+  shieldCooldown: 8,
+  shieldReflect: 40,
+  talismanLevel: 0,
+  talismanCount: 1,
+  talismanCooldown: 4,
+  talismanStun: 1.5,
+  talismanDamage: 30,
+  ghostDamage: 75,
+  ghostCooldown: 2.4,
+  pressDamage: 40,
+  pressRadius: 5,
+  pressCooldown: 3.2,
+  quakeDamage: 85,
+  quakeCount: 6,
+  quakeCooldown: 6.5,
+  evoMissile: false,
+  evoSword: false,
+  evoBlade: false,
+  evoBolt: false,
+  evoAura: false,
   magnet: 3.25,
   dashCooldown: 2.4,
   dashTime: 0.2,
@@ -125,7 +193,20 @@ export type UpgradeId =
   | "law_stop"
   | "law_rewind"
   | "law_haste"
-  | "law_echo";
+  | "law_echo"
+  | "missile"
+  | "sword"
+  | "formation"
+  | "shield"
+  | "talisman"
+  | "ghost"
+  | "press"
+  | "quake"
+  | "evo_missile"
+  | "evo_sword"
+  | "evo_blade"
+  | "evo_bolt"
+  | "evo_aura";
 
 export interface UpgradeDef {
   id: UpgradeId;
@@ -138,6 +219,12 @@ export interface UpgradeDef {
   apply: (s: PlayerStats) => boolean | void;
   /** 時間法則的解鎖卡 */
   law?: "stop" | "rewind" | "haste" | "echo";
+  /** 只給這位主角 */
+  hero?: HeroId;
+  /** 要滿足條件才會出現 */
+  req?: (s: PlayerStats, lv: Partial<Record<UpgradeId, number>>) => boolean;
+  /** 武器進化卡 */
+  evolve?: boolean;
 }
 
 export const UPGRADES: UpgradeDef[] = [
@@ -191,6 +278,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: "multishot",
+    req: (s) => s.missileLevel > 0,
     name: "分光飛彈",
     desc: "奧術飛彈每次多射 1 發，呈扇形散開。",
     icon: "✦",
@@ -227,8 +315,8 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: "aura",
-    name: "守護光環",
-    desc: "光環範圍擴大，每次傷害 +4。",
+    name: "護體光環",
+    desc: "身邊的光環（艾璃的守護光環、沈青川的煞氣護體）範圍擴大，每次傷害 +4。",
     icon: "◎",
     kind: "defense",
     maxLevel: 6,
@@ -262,6 +350,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: "pierce",
+    req: (s) => s.missileLevel > 0,
     name: "貫穿魔彈",
     desc: "飛彈多穿透 1 隻魔物，飛行速度提高 20%。",
     icon: "➶",
@@ -290,6 +379,7 @@ export const UPGRADES: UpgradeDef[] = [
 UPGRADES.push(
   {
     id: "fire",
+    hero: "eri",
     name: "火球術・強化",
     desc: "火球傷害 +30%、爆炸範圍變大、冷卻縮短。",
     icon: "🔥",
@@ -304,6 +394,7 @@ UPGRADES.push(
   },
   {
     id: "chain",
+    hero: "eri",
     name: "連鎖閃電・強化",
     desc: "多彈跳 2 隻魔物，傷害 +25%。",
     icon: "⚡",
@@ -318,6 +409,7 @@ UPGRADES.push(
   },
   {
     id: "meteor",
+    hero: "eri",
     name: "隕石雨・強化",
     desc: "多落 2 顆隕石，傷害 +25%，冷卻縮短。",
     icon: "☄",
@@ -358,6 +450,199 @@ UPGRADES.push(
   { id: "law_rewind", name: "時間法則・倒流", desc: "學會倒流：回到 3 秒前的位置和生命，身邊彈幕消失。", icon: "⏪", kind: "defense", maxLevel: 1, apply: () => {}, law: "rewind" },
   { id: "law_haste", name: "時間法則・加速", desc: "學會加速：5 秒內移動快 60%，武器冷卻快一倍。", icon: "⏩", kind: "utility", maxLevel: 1, apply: () => {}, law: "haste" },
   { id: "law_echo", name: "時間法則・時痕", desc: "學會時痕：3 秒內造成的傷害，時間到再打一次。", icon: "🌀", kind: "attack", maxLevel: 1, apply: () => {}, law: "echo" },
+);
+
+// 第三階段：劍修沈青川、真靈篇流派武器、武器進化
+UPGRADES.push(
+  {
+    id: "missile",
+    name: "奧術飛彈",
+    desc: "學會艾璃的奧術飛彈：自動射向最近的魔物。之後可以用分光飛彈、貫穿魔彈強化。",
+    icon: "✦",
+    kind: "attack",
+    maxLevel: 1,
+    req: (s) => s.missileLevel === 0,
+    apply: (s) => {
+      s.missileLevel = 1;
+    },
+  },
+  {
+    id: "sword",
+    name: "青霄劍陣",
+    desc: "飛劍環繞身邊，碰到魔物就斬；每隔一段時間朝敵人齊射再飛回來。再拿：多一把、更痛、更快。",
+    icon: "🗡",
+    kind: "attack",
+    maxLevel: 6,
+    apply: (s) => {
+      if (s.swordLevel > 0) {
+        s.swordCount += 1;
+        s.swordDamage += 8;
+        s.swordCooldown = Math.max(1.0, s.swordCooldown * 0.9);
+      }
+      s.swordLevel += 1;
+    },
+  },
+  {
+    id: "formation",
+    name: "逆轉五行陣",
+    desc: "在魔物最多的地方布下五色法陣，踩進去的魔物慢 60% 並持續受傷。再拿：陣更大、更痛、更常布陣。",
+    icon: "☯",
+    kind: "utility",
+    maxLevel: 5,
+    apply: (s) => {
+      if (s.formationLevel > 0) {
+        s.formationRadius += 0.4;
+        s.formationDps += 8;
+        s.formationCooldown = Math.max(2.5, s.formationCooldown * 0.85);
+      }
+      s.formationLevel += 1;
+    },
+  },
+  {
+    id: "shield",
+    name: "五蘊神光護罩",
+    desc: "護罩擋下一次彈幕或撞擊，並把傷害反彈給最近的魔物，過一陣子再生。再拿：再生更快、反彈更痛。",
+    icon: "🛡",
+    kind: "defense",
+    maxLevel: 5,
+    apply: (s) => {
+      if (s.shieldLevel > 0) {
+        s.shieldCooldown = Math.max(3, s.shieldCooldown - 1.2);
+        s.shieldReflect += 30;
+      }
+      s.shieldLevel += 1;
+    },
+  },
+  {
+    id: "talisman",
+    name: "定神符",
+    desc: "符籙自動射向附近最強的魔物，把牠定住 1.5 秒。再拿：多射一張、定得更久。",
+    icon: "📜",
+    kind: "utility",
+    maxLevel: 5,
+    apply: (s) => {
+      if (s.talismanLevel > 0) {
+        s.talismanCount += 1;
+        s.talismanStun += 0.3;
+        s.talismanDamage += 15;
+      }
+      s.talismanLevel += 1;
+    },
+  },
+  {
+    id: "ghost",
+    hero: "shen",
+    name: "幽冥鬼首・強化",
+    desc: "鬼首傷害 +30%，爆炸更大，冷卻縮短。",
+    icon: "👹",
+    kind: "attack",
+    maxLevel: 5,
+    apply: (s) => {
+      s.ghostDamage = Math.round(s.ghostDamage * 1.3);
+      s.ghostCooldown = Math.max(1.0, s.ghostCooldown * 0.88);
+    },
+  },
+  {
+    id: "press",
+    hero: "shen",
+    name: "真靈威壓・強化",
+    desc: "震盪波範圍變大，傷害 +30%，冷卻縮短。",
+    icon: "💥",
+    kind: "defense",
+    maxLevel: 5,
+    apply: (s) => {
+      s.pressRadius += 0.6;
+      s.pressDamage = Math.round(s.pressDamage * 1.3);
+      s.pressCooldown = Math.max(1.4, s.pressCooldown * 0.88);
+    },
+  },
+  {
+    id: "quake",
+    hero: "shen",
+    name: "真龍地裂・強化",
+    desc: "多 3 根光柱，傷害 +25%，冷卻縮短。",
+    icon: "🐉",
+    kind: "attack",
+    maxLevel: 5,
+    apply: (s) => {
+      s.quakeCount += 3;
+      s.quakeDamage = Math.round(s.quakeDamage * 1.25);
+      s.quakeCooldown = Math.max(3, s.quakeCooldown * 0.88);
+    },
+  },
+  {
+    id: "evo_missile",
+    evolve: true,
+    name: "進化：星河魔彈",
+    desc: "奧術飛彈＋魔力增幅：飛彈會追蹤魔物，傷害 +50%，多穿透 2 隻。",
+    icon: "🌌",
+    kind: "attack",
+    maxLevel: 1,
+    req: (s, lv) => s.missileLevel > 0 && (lv.multishot ?? 0) >= 2 && (lv.power ?? 0) >= 1,
+    apply: (s) => {
+      s.evoMissile = true;
+      s.missileDamage = Math.round(s.missileDamage * 1.5);
+      s.missilePierce += 2;
+    },
+  },
+  {
+    id: "evo_sword",
+    evolve: true,
+    name: "進化：百八劍陣",
+    desc: "青霄劍陣＋急速詠唱：環身飛劍變成兩圈，齊射快一倍。",
+    icon: "⚔",
+    kind: "attack",
+    maxLevel: 1,
+    req: (s, lv) => s.swordLevel >= 3 && (lv.haste ?? 0) >= 1,
+    apply: (s) => {
+      s.evoSword = true;
+      s.swordCount += 4;
+      s.swordCooldown = Math.max(0.6, s.swordCooldown * 0.5);
+      s.swordOrbitDamage *= 2;
+    },
+  },
+  {
+    id: "evo_blade",
+    evolve: true,
+    name: "進化：九天輪刃",
+    desc: "迴旋飛刃＋風行步伐：多 3 把更大的輪刃，傷害 +60%。",
+    icon: "☸",
+    kind: "attack",
+    maxLevel: 1,
+    req: (s, lv) => s.bladeLevel >= 3 && (lv.swift ?? 0) >= 1,
+    apply: (s) => {
+      s.evoBlade = true;
+      s.bladeCount += 3;
+      s.bladeDamage = Math.round(s.bladeDamage * 1.6);
+    },
+  },
+  {
+    id: "evo_bolt",
+    evolve: true,
+    name: "進化：九霄神雷",
+    desc: "天雷咒＋時之砂：每道雷再跳到 3 隻魔物，並讓牠們麻痺。",
+    icon: "🌩",
+    kind: "attack",
+    maxLevel: 1,
+    req: (s, lv) => s.boltLevel >= 3 && (lv.sand ?? 0) >= 1,
+    apply: (s) => {
+      s.evoBolt = true;
+    },
+  },
+  {
+    id: "evo_aura",
+    evolve: true,
+    name: "進化：五蘊神光",
+    desc: "身邊光環＋神光護罩：光環會消掉碰到的彈幕，傷害加倍。",
+    icon: "🔆",
+    kind: "defense",
+    maxLevel: 1,
+    req: (s, lv) => (lv.aura ?? 0) >= 2 && s.shieldLevel >= 1,
+    apply: (s) => {
+      s.evoAura = true;
+      s.auraDamage *= 2;
+    },
+  },
 );
 
 export const UPGRADE_BY_ID = Object.fromEntries(UPGRADES.map((u) => [u.id, u])) as Record<UpgradeId, UpgradeDef>;

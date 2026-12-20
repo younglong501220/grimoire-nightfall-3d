@@ -2,7 +2,9 @@
 import * as THREE from "three";
 import { MAP_HALF, Sim, type SimEvent } from "../core/sim";
 import { buildGraveyard, type MapScene } from "./graveyard";
-import { Character, HERO_LOOK, bossLook, charactersReady, loadCharacters } from "./characters";
+import { AVATAR_LOOK, Character, HERO_LOOK, SHEN_LOOK, bossLook, charactersReady, loadCharacters } from "./characters";
+import { HEROES } from "../data/heroes";
+import { ball, build, cyl, box } from "./geo";
 import { makeMonsterStyles, type MonsterStyle } from "./monsters";
 import { Bolts, Particles, Rings } from "./fx";
 import type { Sfx } from "../../audio/sfx";
@@ -89,6 +91,16 @@ export class GameView {
   private clock: THREE.Group;
   private clockHand: THREE.Mesh;
   private hitStop = 0;
+  private auraRing!: THREE.Mesh;
+  private orbitSwords: THREE.InstancedMesh;
+  private swordShots: THREE.InstancedMesh;
+  private feathers: THREE.InstancedMesh;
+  private ghostHeads: THREE.InstancedMesh;
+  private talismanCards: THREE.InstancedMesh;
+  private pillarPool: { mesh: THREE.Mesh; t: number }[] = [];
+  private formationTex: THREE.Texture;
+  private shieldBubble: THREE.Mesh;
+  private avatar: { char: Character; t: number } | null = null;
   private numbers: HTMLDivElement;
   private numPool: { el: HTMLSpanElement; x: number; y: number; z: number; t: number; life: number }[] = [];
   private numNext = 0;
@@ -157,7 +169,7 @@ export class GameView {
     this.scene.add(moon, moon.target);
 
     // 法師
-    this.hero = new Character(HERO_LOOK);
+    this.hero = new Character(this.heroLook());
     this.scene.add(this.hero.root);
     this.heroLight = new THREE.PointLight(0xa58bff, 7, 11, 1.6);
     this.scene.add(this.heroLight);
@@ -172,7 +184,7 @@ export class GameView {
       if (this.disposed || !charactersReady()) return;
       this.scene.remove(this.hero.root);
       this.hero.dispose();
-      this.hero = new Character(HERO_LOOK);
+      this.hero = new Character(this.heroLook());
       this.scene.add(this.hero.root);
       for (const [id, f] of this.bosses) {
         if (!f.char.placeholder) continue;
@@ -185,7 +197,7 @@ export class GameView {
 
     // 守護光環
     this.aura = new THREE.Group();
-    const auraTex = radialTexture("rgba(255,230,140,0.55)", "rgba(255,200,80,0)");
+    const auraTex = radialTexture("rgba(255,255,255,0.55)", "rgba(255,255,255,0)");
     this.auraDisc = new THREE.Mesh(
       new THREE.CircleGeometry(1, 40),
       new THREE.MeshBasicMaterial({ map: auraTex, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
@@ -199,6 +211,7 @@ export class GameView {
     // 光環圈永遠畫在最上層：法師被樹或墓碑擋住時也看得到位置
     (auraRing.material as THREE.MeshBasicMaterial).depthTest = false;
     auraRing.renderOrder = 20;
+    this.auraRing = auraRing;
     this.aura.add(this.auraDisc, auraRing);
     this.aura.position.y = 0.05;
     this.scene.add(this.aura);
@@ -278,6 +291,46 @@ export class GameView {
     this.clock.visible = false;
     this.scene.add(this.clock);
 
+    // 沈青川：環身飛劍、齊射飛劍、天鵬金羽、幽冥鬼首、定神符
+    const swordGeo = build([
+      { geo: box(0.07, 0.03, 0.9), color: 0xe8fbff, pos: [0, 0, 0.25] },
+      { geo: cyl(0, 0.05, 0.18, 4), color: 0xe8fbff, pos: [0, 0, 0.78], rot: [Math.PI / 2, 0, 0] },
+      { geo: box(0.26, 0.05, 0.06), color: 0x8fd8ff, pos: [0, 0, -0.22] },
+      { geo: box(0.05, 0.05, 0.22), color: 0x4a6ad8, pos: [0, 0, -0.36] },
+    ]);
+    const swordMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+    this.orbitSwords = new THREE.InstancedMesh(swordGeo, swordMat, 16);
+    this.swordShots = new THREE.InstancedMesh(swordGeo, swordMat, 60);
+    const featherGeo = build([{ geo: cyl(0, 0.12, 0.7, 4), color: 0xffe9a0, rot: [Math.PI / 2, 0, 0], scale: [1, 1, 0.35] }]);
+    this.feathers = new THREE.InstancedMesh(featherGeo, new THREE.MeshBasicMaterial({ vertexColors: true }), 160);
+    const skullGeo = build([
+      { geo: ball(0.55, 12, 10), color: 0x2a3a2a, scale: [1, 0.95, 1.1] },
+      { geo: box(0.5, 0.22, 0.4), color: 0x1a2a1a, pos: [0, -0.42, 0.25] },
+      { geo: ball(0.13, 8, 6), color: 0x8bff9a, pos: [-0.2, 0.08, 0.48] },
+      { geo: ball(0.13, 8, 6), color: 0x8bff9a, pos: [0.2, 0.08, 0.48] },
+      { geo: cyl(0.02, 0.1, 0.5, 5), color: 0x2a3a2a, pos: [-0.38, 0.45, -0.1], rot: [-0.5, 0, 0.6] },
+      { geo: cyl(0.02, 0.1, 0.5, 5), color: 0x2a3a2a, pos: [0.38, 0.45, -0.1], rot: [-0.5, 0, -0.6] },
+    ]);
+    this.ghostHeads = new THREE.InstancedMesh(skullGeo, new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x1a6a2a }), 12);
+    this.talismanCards = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(0.28, 0.5),
+      new THREE.MeshBasicMaterial({ map: talismanTexture(), side: THREE.DoubleSide, transparent: true }),
+      20,
+    );
+    for (const m of [this.orbitSwords, this.swordShots, this.feathers, this.ghostHeads, this.talismanCards]) {
+      m.count = 0;
+      m.frustumCulled = false;
+      this.scene.add(m);
+    }
+    this.formationTex = formationTexture();
+    this.shieldBubble = new THREE.Mesh(
+      new THREE.SphereGeometry(1.1, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0xd8c4ff, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    this.shieldBubble.visible = false;
+    this.scene.add(this.shieldBubble);
+    this.applyHeroStyle();
+
     // 傷害數字（HTML 疊在畫面上）
     this.numbers = document.createElement("div");
     this.numbers.className = "dmg-layer";
@@ -314,6 +367,22 @@ export class GameView {
     this.stick.y = y;
   }
 
+  private heroLook() {
+    return this.sim.player.hero === "shen" ? SHEN_LOOK : HERO_LOOK;
+  }
+
+  /** 光環顏色跟著主角 */
+  private applyHeroStyle(): void {
+    const c = HEROES[this.sim.player.hero].aura.color;
+    (this.auraDisc.material as THREE.MeshBasicMaterial).color.set(c);
+    (this.auraRing.material as THREE.MeshBasicMaterial).color.set(c);
+  }
+
+  /** 第幾格的招式（1／2／3 鍵） */
+  castSlot(i: number): void {
+    this.castSpell(HEROES[this.sim.player.hero].skills[i]);
+  }
+
   castSpell(id: SpellId): void {
     if (!this.paused) this.sim.castSpell(id);
   }
@@ -346,8 +415,13 @@ export class GameView {
     this.bosses.clear();
     this.scene.remove(this.hero.root);
     this.hero.dispose();
-    this.hero = new Character(HERO_LOOK);
+    this.hero = new Character(this.heroLook());
     this.scene.add(this.hero.root);
+    this.applyHeroStyle();
+    if (this.avatar) {
+      this.scene.remove(this.avatar.char.root);
+      this.avatar = null;
+    }
     this.snapCamera();
     this.resize();
   }
@@ -382,9 +456,9 @@ export class GameView {
     if (e.repeat) return;
     this.keys.add(k);
     if (k === " " || k === "shift") this.dash();
-    if (k === "1" || k === "j") this.castSpell("fire");
-    if (k === "2" || k === "k") this.castSpell("chain");
-    if (k === "3" || k === "l") this.castSpell("meteor");
+    if (k === "1" || k === "j") this.castSlot(0);
+    if (k === "2" || k === "k") this.castSlot(1);
+    if (k === "3" || k === "l") this.castSlot(2);
     if (k === "t") this.castLaw();
     if (k === "r" || k === "tab") {
       e.preventDefault();
@@ -537,13 +611,17 @@ export class GameView {
     const p = this.sim.player;
     const boss = this.sim.activeBoss;
     const s = p.stats;
-    const weapons = [
-      { id: "missile", level: 1 + (p.levels.multishot ?? 0) },
-      { id: "aura", level: 1 + (p.levels.aura ?? 0) },
-    ];
-    if (s.bladeLevel) weapons.push({ id: "blade", level: s.bladeLevel });
+    const weapons: { id: string; level: number }[] = [];
+    if (s.missileLevel) weapons.push({ id: s.evoMissile ? "evo_missile" : "missile", level: 1 + (p.levels.multishot ?? 0) });
+    if (s.swordLevel) weapons.push({ id: s.evoSword ? "evo_sword" : "sword", level: s.swordLevel });
+    weapons.push({ id: s.evoAura ? "evo_aura" : p.hero === "shen" ? "aura_shen" : "aura", level: 1 + (p.levels.aura ?? 0) });
+    if (s.bladeLevel) weapons.push({ id: s.evoBlade ? "evo_blade" : "blade", level: s.bladeLevel });
     if (s.bombLevel) weapons.push({ id: "bomb", level: s.bombLevel });
-    if (s.boltLevel) weapons.push({ id: "bolt", level: s.boltLevel });
+    if (s.boltLevel) weapons.push({ id: s.evoBolt ? "evo_bolt" : "bolt", level: s.boltLevel });
+    if (s.formationLevel) weapons.push({ id: "formation", level: s.formationLevel });
+    if (s.shieldLevel) weapons.push({ id: "shield", level: s.shieldLevel });
+    if (s.talismanLevel) weapons.push({ id: "talisman", level: s.talismanLevel });
+    const cdMax: Record<SpellId, number> = { fire: s.fireCooldown, chain: s.chainCooldown, meteor: s.meteorCooldown, ghost: s.ghostCooldown, press: s.pressCooldown, quake: s.quakeCooldown };
     return {
       hp: p.hp,
       maxHp: s.maxHp,
@@ -558,11 +636,7 @@ export class GameView {
       weapons,
       enemies: this.sim.enemies.length,
       fps: this.fps,
-      spells: [
-        { id: "fire", cd: p.spellCd.fire, max: s.fireCooldown },
-        { id: "chain", cd: p.spellCd.chain, max: s.chainCooldown },
-        { id: "meteor", cd: p.spellCd.meteor, max: s.meteorCooldown },
-      ],
+      spells: HEROES[p.hero].skills.map((id) => ({ id, cd: p.spellCd[id], max: cdMax[id] })),
       combo: p.lastSpell && this.sim.time - p.lastSpell.at < s.fusionWindow ? { id: p.lastSpell.id, left: s.fusionWindow - (this.sim.time - p.lastSpell.at), window: s.fusionWindow } : null,
       sand: p.sand,
       law: p.law,
@@ -687,6 +761,46 @@ export class GameView {
           this.camTarget.set(e.toX, 0, e.toZ);
           break;
         }
+        case "ghostboom":
+          this.sfx.play("explosion");
+          this.rings.spawn(e.x, e.z, 0x6dff9a, e.radius, 0.4);
+          this.particles.burst(e.x, 0.8, e.z, 0x6dff9a, 34, 6, 0.55, 0.6, -1, 1);
+          this.particles.burst(e.x, 0.8, e.z, 0x1a3a1a, 14, 3, 0.8, 0.8, 0.5, 1);
+          this.shake = Math.max(this.shake, 0.3);
+          break;
+        case "press":
+          this.sfx.play(e.big ? "boss" : "explosion");
+          this.rings.spawn(e.x, e.z, e.big ? 0xff3a5a : 0xffd36a, e.radius, 0.45, 0.3);
+          this.rings.spawn(e.x, e.z, e.big ? 0xff9aaa : 0xfff0b0, e.radius * 0.7, 0.35, 0.6);
+          this.particles.burst(e.x, 0.5, e.z, e.big ? 0xff2a4a : 0xffd36a, e.big ? 90 : 36, e.big ? 9 : 7, 0.5, 0.6, 0, 0.5);
+          this.shake = Math.max(this.shake, e.big ? 0.7 : 0.35);
+          break;
+        case "pillar":
+          this.sfx.play("thunder");
+          this.spawnPillar(e.x, e.z);
+          this.particles.burst(e.x, 0.3, e.z, 0xffc04a, 14, 4, 0.45, 0.5, 2, 1.5);
+          this.rings.spawn(e.x, e.z, 0xffb02e, 1.8, 0.35);
+          this.shake = Math.max(this.shake, 0.15);
+          break;
+        case "shield":
+          this.sfx.play("dash");
+          this.rings.spawn(e.x, e.z, 0xe0c8ff, 2.2, 0.4, 1.0);
+          this.particles.burst(e.x, 1, e.z, 0xe0c8ff, 24, 4, 0.4, 0.5, 0, 1);
+          break;
+        case "talismanHit":
+          this.particles.burst(e.x, 1.4, e.z, 0xffe066, 12, 2, 0.4, 0.6, 0.5, 1);
+          this.number(e.x, 2.2, e.z, 0, "#ffe066", true, "定");
+          break;
+        case "volley":
+          this.sfx.play("boomerang");
+          break;
+        case "heal":
+          this.particles.burst(p.x, 1, p.z, 0x6dff8a, 26, 2.5, 0.4, 0.9, 1.5, 1);
+          this.number(p.x, 2.4, p.z, Math.round(e.amount), "#6dff8a", true, `+${Math.round(e.amount)}`);
+          break;
+        case "avatar":
+          this.spawnAvatar();
+          break;
         case "echo":
           this.rings.spawn(p.x, p.z, 0xf0a6ff, 14, 0.8);
           this.shake = Math.max(this.shake, 0.4);
@@ -729,7 +843,7 @@ export class GameView {
     ev.length = 0;
   }
 
-  private number(x: number, y: number, z: number, v: number, color: string, big = false): void {
+  private number(x: number, y: number, z: number, v: number, color: string, big = false, label?: string): void {
     const n = this.numPool[this.numNext];
     this.numNext = (this.numNext + 1) % this.numPool.length;
     n.x = x + (Math.random() - 0.5) * 0.4;
@@ -737,7 +851,7 @@ export class GameView {
     n.z = z + (Math.random() - 0.5) * 0.4;
     n.t = 0;
     n.life = big ? 0.85 : 0.6;
-    n.el.textContent = String(v);
+    n.el.textContent = label ?? String(v);
     n.el.style.color = color;
     n.el.classList.toggle("big", big);
     n.el.style.display = "block";
@@ -859,7 +973,30 @@ export class GameView {
     const t = this.tmp;
     t.rotation.set(0, 0, 0);
     let n = 0;
+    let ns = 0;
+    let nf = 0;
     for (const m of sim.missiles) {
+      if (m.kind === "sword") {
+        if (ns >= 60) continue;
+        t.position.set(m.x, 1.1, m.z);
+        t.rotation.set(0, Math.atan2(m.vx, m.vz), 0);
+        t.scale.setScalar(1);
+        t.updateMatrix();
+        this.swordShots.setMatrixAt(ns++, t.matrix);
+        t.rotation.set(0, 0, 0);
+        if (dt > 0 && Math.random() < 0.5) this.particles.emit(m.x, 1.1, m.z, 0, 0, 0, 0x8fd8ff, 0.35, 0.2);
+        continue;
+      }
+      if (m.kind === "feather") {
+        if (nf >= 160) continue;
+        t.position.set(m.x, 1.0, m.z);
+        t.rotation.set(0, Math.atan2(m.vx, m.vz), 0);
+        t.scale.setScalar(1);
+        t.updateMatrix();
+        this.feathers.setMatrixAt(nf++, t.matrix);
+        t.rotation.set(0, 0, 0);
+        continue;
+      }
       if (n >= MAX_MISSILE) break;
       t.position.set(m.x, 1.1, m.z);
       t.scale.setScalar(0.11);
@@ -873,13 +1010,103 @@ export class GameView {
     }
     this.missileCore.count = this.missileGlow.count = n;
     this.missileCore.instanceMatrix.needsUpdate = this.missileGlow.instanceMatrix.needsUpdate = true;
+    this.swordShots.count = ns;
+    this.feathers.count = nf;
+    this.swordShots.instanceMatrix.needsUpdate = this.feathers.instanceMatrix.needsUpdate = true;
+
+    // 環身飛劍
+    const st = p.stats;
+    n = 0;
+    if (st.swordLevel > 0) {
+      const count = Math.max(0, st.swordCount - p.swordsOut);
+      const rings = st.evoSword ? [1.6, 2.5] : [1.7];
+      for (const r of rings) {
+        const per = st.evoSword ? Math.ceil(count / 2) : count;
+        for (let i = 0; i < per && n < 16; i++) {
+          const a = p.swordAngle * (r > 2 ? -1 : 1) + (i / Math.max(1, per)) * Math.PI * 2;
+          t.position.set(p.x + Math.sin(a) * r, 1.15 + Math.sin(this.time * 3 + i) * 0.08, p.z + Math.cos(a) * r);
+          // 劍尖朝外、沿著圓周飛
+          t.rotation.set(0, a + (r > 2 ? -Math.PI / 2 : Math.PI / 2), 0);
+          t.scale.setScalar(0.9);
+          t.updateMatrix();
+          this.orbitSwords.setMatrixAt(n++, t.matrix);
+        }
+      }
+    }
+    this.orbitSwords.count = n;
+    this.orbitSwords.instanceMatrix.needsUpdate = true;
+    t.rotation.set(0, 0, 0);
+
+    // 幽冥鬼首
+    n = 0;
+    for (const g of sim.ghosts) {
+      if (n >= 12) break;
+      t.position.set(g.x, 1.2 + Math.sin(this.time * 12) * 0.08, g.z);
+      t.rotation.set(0, Math.atan2(g.vx, g.vz), 0);
+      t.scale.setScalar(1.1);
+      t.updateMatrix();
+      this.ghostHeads.setMatrixAt(n++, t.matrix);
+      if (dt > 0) for (let k = 0; k < 3; k++) this.particles.emit(g.x + (Math.random() - 0.5) * 0.8, 1.2 + (Math.random() - 0.5) * 0.6, g.z + (Math.random() - 0.5) * 0.8, -g.vx * 0.05, 0.6, -g.vz * 0.05, Math.random() < 0.6 ? 0x6dff9a : 0x2a8a3a, 0.55, 0.45);
+    }
+    this.ghostHeads.count = n;
+    this.ghostHeads.instanceMatrix.needsUpdate = true;
+    t.rotation.set(0, 0, 0);
+
+    // 定神符
+    n = 0;
+    for (const c of sim.talismans) {
+      if (n >= 20) break;
+      t.position.set(c.x, 1.3, c.z);
+      t.rotation.set(0, this.time * 8, 0.3);
+      t.scale.setScalar(1);
+      t.updateMatrix();
+      this.talismanCards.setMatrixAt(n++, t.matrix);
+    }
+    this.talismanCards.count = n;
+    this.talismanCards.instanceMatrix.needsUpdate = true;
+    t.rotation.set(0, 0, 0);
+
+    // 神光護罩
+    this.shieldBubble.visible = st.shieldLevel > 0 && p.shieldReady && !this.dead;
+    if (this.shieldBubble.visible) {
+      this.shieldBubble.position.set(p.x, 0.9, p.z);
+      this.shieldBubble.scale.setScalar(1 + Math.sin(this.time * 3) * 0.04);
+    }
+
+    // 光柱
+    for (const pl of this.pillarPool) {
+      if (pl.t >= 0.7) {
+        pl.mesh.visible = false;
+        continue;
+      }
+      pl.t += realDt;
+      const k = pl.t / 0.7;
+      pl.mesh.scale.set(1 - k * 0.6, Math.min(1, pl.t * 8), 1 - k * 0.6);
+      (pl.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.85;
+    }
+
+    // 金剛明王法相
+    if (this.avatar) {
+      const a = this.avatar;
+      a.t += realDt;
+      // 站在主角身後（離鏡頭較遠的一側），面向鏡頭
+      a.char.root.position.set(p.x + Math.sin(this.camYaw) * 3.2, 0, p.z + Math.cos(this.camYaw) * 3.2);
+      a.char.root.rotation.y = this.camYaw + Math.PI;
+      a.char.update(dt);
+      a.char.ghostly(Math.max(0, Math.min(0.38, (2.2 - a.t) * 0.5, a.t * 1.5)));
+      if (a.t > 2.3) {
+        this.scene.remove(a.char.root);
+        a.char.dispose();
+        this.avatar = null;
+      }
+    }
 
     n = 0;
     for (const b of sim.blades) {
       if (n >= 60) break;
       t.position.set(b.x, 0.9, b.z);
       t.rotation.set(0, b.spin, 0);
-      t.scale.setScalar(1);
+      t.scale.setScalar(p.stats.evoBlade ? 1.7 : 1);
       t.updateMatrix();
       this.blades.setMatrixAt(n++, t.matrix);
       if (dt > 0) this.particles.emit(b.x, 0.9, b.z, 0, 0, 0, 0x2dd4bf, 0.35, 0.25);
@@ -968,12 +1195,15 @@ export class GameView {
         this.zoneMeshes.push(m);
       }
       m.visible = true;
+      (m.material as THREE.MeshBasicMaterial).map = z.kind === "formation" ? this.formationTex : this.zoneTex;
+      m.rotation.z = z.kind === "formation" ? this.time * 0.6 : 0;
       m.position.set(z.x, 0.06 + i * 0.002, z.z);
       m.scale.setScalar(z.r * (z.kind === "lava" ? 1.1 + Math.sin(this.time * 4) * 0.04 : 1));
       const mat = m.material as THREE.MeshBasicMaterial;
       mat.opacity = Math.min(1, z.life / z.max * 1.5) * (z.kind === "lava" ? 1 : 0.7);
       mat.color.setHex(z.kind === "lava" ? 0xff7a40 : 0xffffff);
-      if (dt > 0 && Math.random() < (z.kind === "lava" ? 0.8 : 0.25)) {
+      if (z.kind === "formation") mat.opacity = Math.min(1, z.life / z.max * 3) * 0.9;
+      if (z.kind !== "formation" && dt > 0 && Math.random() < (z.kind === "lava" ? 0.8 : 0.25)) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.random() * z.r;
         this.particles.emit(z.x + Math.cos(a) * r, 0.1, z.z + Math.sin(a) * r, 0, 1.2 + Math.random(), 0, z.kind === "lava" ? 0xff5a1a : 0xff9a3a, 0.4, 0.6);
@@ -1045,6 +1275,34 @@ export class GameView {
     }
   }
 
+  private spawnPillar(x: number, z: number): void {
+    let pl = this.pillarPool.find((q) => q.t >= 0.7);
+    if (!pl) {
+      const g = new THREE.CylinderGeometry(0.55, 0.75, 9, 12, 1, true);
+      g.translate(0, 4.5, 0);
+      const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xffc04a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      this.scene.add(mesh);
+      pl = { mesh, t: 0 };
+      this.pillarPool.push(pl);
+    }
+    pl.t = 0;
+    pl.mesh.visible = true;
+    pl.mesh.position.set(x, 0, z);
+  }
+
+  private spawnAvatar(): void {
+    if (this.avatar) {
+      this.scene.remove(this.avatar.char.root);
+      this.avatar.char.dispose();
+    }
+    const char = new Character(AVATAR_LOOK);
+    char.ghostly(0);
+    char.play("1H_Melee_Attack_Chop", true, 0, 0.9);
+    this.scene.add(char.root);
+    this.avatar = { char, t: 0 };
+    this.rings.spawn(this.sim.player.x, this.sim.player.z, 0xffd36a, 9, 0.9);
+  }
+
   private addMeteor(x: number, z: number, radius: number, delay: number): void {
     let m = this.meteorRocks.find((r) => !r.on);
     if (!m) {
@@ -1109,6 +1367,74 @@ export class GameView {
     f.rune.rotation.z += dt * 1.4;
     f.light.position.set(x, 3, z);
   }
+}
+
+/** 定神符：黃紙紅字 */
+function talismanTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 128;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#f3d35a";
+  g.fillRect(0, 0, 64, 128);
+  g.strokeStyle = "#b31a1a";
+  g.lineWidth = 4;
+  g.strokeRect(5, 5, 54, 118);
+  g.fillStyle = "#b31a1a";
+  g.font = "bold 40px serif";
+  g.textAlign = "center";
+  g.fillText("定", 32, 52);
+  g.fillText("神", 32, 100);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** 逆轉五行陣：五色圓點連成的星形法陣 */
+function formationTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  const cx = 128;
+  const r = 118;
+  g.strokeStyle = "rgba(190,255,210,0.9)";
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(cx, cx, r, 0, Math.PI * 2);
+  g.stroke();
+  g.lineWidth = 2;
+  g.beginPath();
+  g.arc(cx, cx, r * 0.82, 0, Math.PI * 2);
+  g.stroke();
+  const colors = ["#4ade80", "#f87171", "#facc15", "#e5e7eb", "#60a5fa"];
+  const pts: [number, number][] = [];
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i / 5) * Math.PI * 2;
+    pts.push([cx + Math.cos(a) * r * 0.82, cx + Math.sin(a) * r * 0.82]);
+  }
+  g.strokeStyle = "rgba(220,255,230,0.85)";
+  g.lineWidth = 3;
+  g.beginPath();
+  for (let i = 0; i <= 5; i++) {
+    const [x, y] = pts[(i * 2) % 5];
+    if (i === 0) g.moveTo(x, y);
+    else g.lineTo(x, y);
+  }
+  g.stroke();
+  pts.forEach(([x, y], i) => {
+    g.fillStyle = colors[i];
+    g.beginPath();
+    g.arc(x, y, 14, 0, Math.PI * 2);
+    g.fill();
+  });
+  const grd = g.createRadialGradient(cx, cx, 0, cx, cx, r);
+  grd.addColorStop(0, "rgba(120,255,170,0.25)");
+  grd.addColorStop(1, "rgba(120,255,170,0.05)");
+  g.fillStyle = grd;
+  g.beginPath();
+  g.arc(cx, cx, r, 0, Math.PI * 2);
+  g.fill();
+  return new THREE.CanvasTexture(c);
 }
 
 function radialTexture(inner: string, outer: string): THREE.CanvasTexture {

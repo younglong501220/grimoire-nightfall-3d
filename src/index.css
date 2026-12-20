@@ -1113,3 +1113,28 @@ kbd {
     top: calc(var(--safe-t) + 60px);
   }
 }
+
+/* 第三階段：選主角、進化 */
+.hero-pick { display: flex; gap: 12px; margin: 14px 0 4px; flex-wrap: wrap; justify-content: center; }
+.hero-card { flex: 1 1 240px; max-width: 320px; text-align: left; padding: 12px 14px; border-radius: 14px; border: 2px solid rgba(255,255,255,0.14); background: rgba(20,14,40,0.72); color: #eee; cursor: pointer; transition: transform .15s, border-color .15s, box-shadow .15s; }
+.hero-card:hover { transform: translateY(-2px); }
+.hero-card.on.eri { border-color: #ffd36a; box-shadow: 0 0 22px rgba(255,211,106,0.35); }
+.hero-card.on.shen { border-color: #b98bff; box-shadow: 0 0 22px rgba(185,139,255,0.4); }
+.hero-head { display: flex; align-items: baseline; gap: 8px; }
+.hero-title { font-size: 12px; opacity: .75; }
+.hero-name { font-size: 22px; font-weight: 800; letter-spacing: 2px; }
+.hero-card.eri .hero-name { color: #ffe08a; }
+.hero-card.shen .hero-name { color: #cdb1ff; }
+.hero-desc { font-size: 13px; line-height: 1.5; opacity: .88; margin: 4px 0 6px; }
+.hero-skills { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.hero-skills span { background: rgba(255,255,255,0.08); border-radius: 8px; padding: 2px 7px; }
+.hero-stat { font-size: 12px; opacity: .7; margin-top: 6px; }
+.up-card.evolve { border-color: #ffd36a !important; background: linear-gradient(135deg, rgba(90,60,10,0.92), rgba(60,20,80,0.92)) !important; box-shadow: 0 0 24px rgba(255,200,80,0.55); animation: evoGlow 1.2s ease-in-out infinite alternate; }
+.up-card.evolve .up-lv { color: #ffd36a; }
+@keyframes evoGlow { from { box-shadow: 0 0 12px rgba(255,200,80,0.35); } to { box-shadow: 0 0 30px rgba(255,200,80,0.75); } }
+.hud-weapon.evo { border-color: #ffd36a; box-shadow: 0 0 10px rgba(255,211,106,0.6); }
+@media (max-width: 600px) {
+  .hero-card { flex-basis: 100%; padding: 9px 12px; }
+  .hero-desc { display: none; }
+  .hero-name { font-size: 19px; }
+}

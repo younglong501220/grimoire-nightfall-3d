@@ -4,7 +4,7 @@ import { Sim } from "../src/game/core/sim";
 function run(seed: number) {
   let s = seed;
   const rng = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const sim = new Sim(rng);
+  const sim = new Sim((process.env.HERO as "eri" | "shen") || "eri", rng);
   const dt = 1 / 30;
   let t = 0;
   while (t < 900 && (sim.status === "running" || sim.status === "levelup")) {
@@ -33,7 +33,8 @@ function run(seed: number) {
     if (sim.bullets.length > 0 && p.dashCd === 0 && rng() < 0.05) sim.dash();
     if (process.env.SPELLS !== "0") {
       // 依序放法術（會觸發融合），時之砂夠就放時間法則
-      for (const id of ["fire", "chain", "meteor"] as const) if (p.spellCd[id] === 0 && rng() < 0.3) { sim.castSpell(id); break; }
+      const skills = p.hero === "shen" ? (["ghost", "press", "quake"] as const) : (["fire", "chain", "meteor"] as const);
+      for (const id of skills) if (p.spellCd[id] === 0 && rng() < 0.3) { sim.castSpell(id); break; }
       if (p.hp < p.stats.maxHp * 0.35 && p.laws.includes("rewind")) sim.castLaw("rewind");
       else if (p.sand >= 100) sim.castLaw();
     }
@@ -41,6 +42,6 @@ function run(seed: number) {
     sim.events.length = 0;
     t += dt;
   }
-  return { status: sim.status, time: Math.round(sim.time), level: sim.player.level, kills: sim.stats.kills, bosses: sim.stats.bosses, maxEnemies: sim.enemies.length, laws: sim.player.laws.join(',') };
+  return { status: sim.status, time: Math.round(sim.time), level: sim.player.level, kills: sim.stats.kills, bosses: sim.stats.bosses, maxEnemies: sim.enemies.length, laws: sim.player.laws.join(','), evo: Object.keys(sim.player.levels).filter(k => k.startsWith('evo')).join(',') };
 }
 for (const seed of [1, 2, 3, 4, 5]) console.log(run(seed));
