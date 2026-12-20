@@ -1,0 +1,42 @@
+import { useEffect } from "react";
+import type { UpgradeChoice } from "../game/core/sim";
+
+const KIND: Record<UpgradeChoice["kind"], string> = { attack: "攻擊", defense: "防禦", utility: "輔助" };
+
+export function LevelUpModal({ level, choices, onChoose }: { level: number; choices: UpgradeChoice[]; onChoose: (id: UpgradeChoice["id"]) => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const i = Number(e.key) - 1;
+      if (i >= 0 && i < choices.length) onChoose(choices[i].id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [choices, onChoose]);
+
+  return (
+    <div className="modal-back levelup-back">
+      <div className="levelup">
+        <div className="levelup-title">升級！Lv {level}</div>
+        <div className="levelup-sub">選一項魔法強化</div>
+        <div className="levelup-cards">
+          {choices.map((c, i) => (
+            <button key={c.id} className={`up-card ${c.kind}`} onClick={() => onChoose(c.id)}>
+              <div className="up-icon">{c.icon}</div>
+              <div className="up-body">
+                <div className="up-name">
+                  {c.name}
+                  <span className="up-lv">{c.nextLevel === 1 && c.maxLevel > 1 ? "新！" : `Lv ${c.nextLevel}`}</span>
+                </div>
+                <div className="up-desc">{c.desc}</div>
+                <div className="up-kind">
+                  {KIND[c.kind]}
+                  <kbd>{i + 1}</kbd>
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Sim, type SimEvent, type UpgradeChoice } from "../game/core/sim";
+import { CHAPTER_LENGTH } from "../game/data/enemies";
+import type { GameView, HudSnapshot } from "../game/render/GameView";
+import { formatTime, recordRun, type Records } from "../game/save";
+import type { Sfx } from "../audio/sfx";
+import { Joystick } from "./Joystick";
+import { LevelUpModal } from "./LevelUpModal";
+import { ResultModal, type RunResult } from "./ResultModal";
+import { HelpModal } from "./HelpModal";
+
+interface Props {
+  sfx: Sfx;
+  muted: boolean;
+  onToggleMute: () => void;
+  onExit: () => void;
+}
+
+const WEAPON_ICON: Record<string, { icon: string; name: string }> = {
+  missile: { icon: "✦", name: "奧術飛彈" },
+  aura: { icon: "◎", name: "守護光環" },
+  blade: { icon: "🌀", name: "迴旋飛刃" },
+  bomb: { icon: "💣", name: "符文爆彈" },
+  bolt: { icon: "⚡", name: "天雷咒" },
+};
+
+export function GameScreen({ sfx, muted, onToggleMute, onExit }: Props) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<GameView | null>(null);
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [choices, setChoices] = useState<UpgradeChoice[] | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [banner, setBanner] = useState<{ text: string; sub: string; final: boolean } | null>(null);
+  const [result, setResult] = useState<RunResult | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const touch = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
+
+  const onEvent = useCallback((e: SimEvent) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const sim = view.sim;
+    if (e.t === "levelup") {
+      if (sim.status === "levelup") setChoices([...sim.choices]);
+    }
+    else if (e.t === "boss") {
+      setBanner({ text: e.final ? "章末魔王現身" : "首領來襲", sub: e.final ? `${e.name}：打倒牠就能過關！` : `${e.name}：小心環形與螺旋彈幕，按衝刺可以穿過去`, final: e.final });
+      window.setTimeout(() => setBanner(null), 4200);
+    } else if (e.t === "victory" || e.t === "gameover") {
+      const cleared = e.t === "victory";
+      const p = sim.player;
+      const { records, newBest } = recordRun({ time: sim.time, kills: sim.stats.kills, level: p.level, cleared, bosses: sim.stats.bosses });
+      window.setTimeout(
+        () =>
+          setResult({
+            cleared,
+            time: sim.time,
+            kills: sim.stats.kills,
+            level: p.level,
+            damage: sim.stats.damage,
+            bosses: sim.stats.bosses,
+            records,
+            newBest,
+          }),
+        cleared ? 1600 : 1800,
+      );
+    }
+  }, []);
+
+  // 建立 3D 畫面
+  useEffect(() => {
+    let disposed = false;
+    let view: GameView | null = null;
+    import("../game/render/GameView")
+      .then(({ GameView }) => {
+        if (disposed || !hostRef.current) return;
+        try {
+          view = new GameView(hostRef.current, new Sim(), { onHud: setHud, onEvent }, sfx);
+          viewRef.current = view;
+          exposeTest(view);
+          setLoading(false);
+        } catch (err) {
+          console.error(err);
+          setFailed("這台裝置開不了 3D 畫面（WebGL）。可以換一個瀏覽器，或在設定裡開啟硬體加速再試。");
+        }
+      })
+      .catch(() => setFailed("遊戲檔案載入失敗，請重新整理頁面。"));
+    return () => {
+      disposed = true;
+      view?.dispose();
+      viewRef.current = null;
+    };
+  }, [onEvent, sfx]);
+
+  // 暫停狀態同步到畫面
+  const overlay = paused || help || !!choices || !!result;
+  useEffect(() => {
+    if (viewRef.current) viewRef.current.paused = paused || help || !!result;
+  }, [paused, help, result]);
+
+  // 鍵盤：P / Esc 暫停；切到別的分頁自動暫停
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if ((k === "p" || k === "escape") && !choices && !result) {
+        if (help) setHelp(false);
+        else setPaused((v) => !v);
+      }
+    };
+    const onVis = () => {
+      if (document.hidden && !result) setPaused(true);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [choices, result, help]);
+
+  const choose = (id: UpgradeChoice["id"]) => {
+    const sim = viewRef.current?.sim;
+    if (!sim) return;
+    sim.choose(id);
+    setChoices(sim.status === "levelup" ? [...sim.choices] : null);
+  };
+
+  const restart = () => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.reset(new Sim());
+    setResult(null);
+    setChoices(null);
+    setPaused(false);
+    setBanner(null);
+  };
+
+  const h = hud;
+  const timeLeft = h ? Math.max(0, CHAPTER_LENGTH - h.time) : CHAPTER_LENGTH;
+
+  return (
+    <div className="stage">
+      <div ref={hostRef} className="stage-3d" />
+      {touch && !overlay && <Joystick hostRef={hostRef} onMove={(x, y) => viewRef.current?.setStick(x, y)} />}
+
+      {loading && !failed && <div className="center-note">召喚墓園中…</div>}
+      {failed && (
+        <div className="modal-back">
+          <div className="modal">
+            <h2>3D 畫面開不起來</h2>
+            <p>{failed}</p>
+            <button className="btn primary" onClick={onExit}>
+              回標題
+            </button>
+          </div>
+        </div>
+      )}
+
+      {h && (
+        <>
+          <div className="hud-xp">
+            <div className="hud-xp-fill" style={{ width: `${Math.min(100, (h.xp / h.nextXp) * 100)}%` }} />
+          </div>
+          <div className="hud-top">
+            <div className="hud-left">
+              <div className="hud-lv">Lv {h.level}</div>
+              <div className="hud-hp">
+                <div className="hud-hp-fill" style={{ width: `${(h.hp / h.maxHp) * 100}%` }} />
+                <span>
+                  {Math.ceil(h.hp)} / {h.maxHp}
+                </span>
+              </div>
+              <div className="hud-weapons">
+                {h.weapons.map((w) => (
+                  <div key={w.id} className="hud-weapon" title={`${WEAPON_ICON[w.id]?.name} Lv ${w.level}`}>
+                    <span>{WEAPON_ICON[w.id]?.icon}</span>
+                    <small>{w.level}</small>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="hud-center">
+              <div className="hud-time">{formatTime(h.time)}</div>
+              <div className="hud-sub">{timeLeft > 0 ? `魔王 ${formatTime(timeLeft)} 後現身` : "打倒章末魔王！"}</div>
+            </div>
+            <div className="hud-right">
+              <div className="hud-kills">☠ {h.kills}</div>
+              <button className="icon-btn" onClick={onToggleMute} aria-label={muted ? "開啟音效" : "靜音"}>
+                {muted ? "🔇" : "🔊"}
+              </button>
+              <button className="icon-btn" onClick={() => setPaused(true)} aria-label="暫停">
+                ⏸
+              </button>
+            </div>
+          </div>
+
+          {h.boss && (
+            <div className={`boss-bar ${h.boss.final ? "final" : ""}`}>
+              <div className="boss-name">{h.boss.name}</div>
+              <div className="boss-track">
+                <div className="boss-fill" style={{ width: `${(h.boss.hp / h.boss.maxHp) * 100}%` }} />
+              </div>
+            </div>
+          )}
+
+          {!touch && (
+            <div className="rotate-btns">
+              <button className="icon-btn" onClick={() => viewRef.current?.rotate(Math.PI / 4)} aria-label="鏡頭左轉">
+                ⟲
+              </button>
+              <button className="icon-btn" onClick={() => viewRef.current?.rotate(-Math.PI / 4)} aria-label="鏡頭右轉">
+                ⟳
+              </button>
+            </div>
+          )}
+
+          <button
+            className={`dash-btn ${h.dashCd > 0 ? "cooling" : ""}`}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              viewRef.current?.dash();
+            }}
+            aria-label="衝刺"
+          >
+            <svg viewBox="0 0 40 40">
+              <circle cx="20" cy="20" r="18" className="dash-ring-bg" />
+              <circle cx="20" cy="20" r="18" className="dash-ring" style={{ strokeDashoffset: `${(h.dashCd / h.dashMax) * 113}` }} />
+            </svg>
+            <span>衝刺</span>
+            {!touch && <kbd>空白鍵</kbd>}
+          </button>
+
+          {!touch && <div className="key-hint">WASD／方向鍵 移動・空白鍵 衝刺・Q／E 或拖曳滑鼠 轉鏡頭・滾輪 縮放・P 暫停</div>}
+        </>
+      )}
+
+      {banner && (
+        <div className={`banner ${banner.final ? "final" : ""}`}>
+          <div className="banner-title">⚠ {banner.text}</div>
+          <div className="banner-sub">{banner.sub}</div>
+        </div>
+      )}
+
+      {choices && h && <LevelUpModal level={h.level} choices={choices} onChoose={choose} />}
+
+      {paused && !help && !result && (
+        <div className="modal-back">
+          <div className="modal">
+            <h2>暫停</h2>
+            <p className="muted">第一章・月蝕墓園　{h ? formatTime(h.time) : ""}</p>
+            <div className="modal-col">
+              <button className="btn primary" onClick={() => setPaused(false)}>
+                繼續
+              </button>
+              <button className="btn" onClick={() => setHelp(true)}>
+                玩法說明
+              </button>
+              <button className="btn" onClick={restart}>
+                重新開始
+              </button>
+              <button className="btn ghost" onClick={onExit}>
+                回標題
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {help && <HelpModal onClose={() => setHelp(false)} />}
+      {result && <ResultModal result={result} onRetry={restart} onExit={onExit} />}
+    </div>
+  );
+}
+
+function exposeTest(view: GameView): void {
+  if (import.meta.env.VITE_TEST !== "1") return;
+  (window as unknown as { __view: GameView }).__view = view;
+}
+
+export type { Records };
