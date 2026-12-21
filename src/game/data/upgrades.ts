@@ -478,13 +478,13 @@ UPGRADES.push(
   {
     id: "sword",
     name: "青霄劍陣",
-    desc: "飛劍環繞身邊，碰到魔物就斬；每隔一段時間朝敵人齊射再飛回來。再拿：多一把、更痛、更快。",
+    desc: "飛劍環繞身邊（可選 12、36、108 把），碰到就斬。按滑鼠或點畫面，一批飛劍射向那裡，路上的小魔物一碰就死。再拿：更痛、自動齊射更快。",
     icon: "🗡",
     kind: "attack",
     maxLevel: 6,
     apply: (s) => {
       if (s.swordLevel > 0) {
-        s.swordCount += 1;
+        s.swordOrbitDamage += 3;
         s.swordDamage += 8;
         s.swordCooldown = Math.max(1.0, s.swordCooldown * 0.9);
       }
@@ -613,7 +613,7 @@ UPGRADES.push(
     id: "evo_sword",
     evolve: true,
     name: "進化：百八劍陣",
-    desc: "青霄劍陣＋急速詠唱：環身飛劍變成兩圈，齊射快一倍。",
+    desc: "青霄劍陣＋急速詠唱：一次多射一半的劍，飛回來更快，自動齊射快一倍。",
     icon: "⚔",
     kind: "attack",
     maxLevel: 1,

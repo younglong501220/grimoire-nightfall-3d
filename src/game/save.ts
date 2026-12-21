@@ -27,10 +27,12 @@ export interface Settings {
   musicVolume: number;
   /** auto 依畫面換曲；off 關掉；或固定一首 */
   musicMode: string;
+  /** 青霄劍陣的把數 */
+  swordTier: 12 | 36 | 108;
 }
 
 const DEFAULT_RECORDS: Records = { bestTime: 0, maxKills: 0, maxLevel: 1, clears: 0, bossKills: 0, runs: 0, clearedChapters: [], endlessBest: 0 };
-const DEFAULT_SETTINGS: Settings = { muted: false, hero: "eri", chapter: "graveyard", endless: false, musicMuted: false, musicVolume: 0.55, musicMode: "auto" };
+const DEFAULT_SETTINGS: Settings = { muted: false, hero: "eri", chapter: "graveyard", endless: false, musicMuted: false, musicVolume: 0.55, musicMode: "auto", swordTier: 36 };
 
 function read<T>(field: string, def: T): T {
   try {

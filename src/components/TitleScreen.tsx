@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { loadProfile } from "../game/save";
+import { loadProfile, loadSettings, saveSettings } from "../game/save";
 import { AchievementsModal, CodexModal, SettingsModal, ShardBadge, ShopModal } from "./MetaScreens";
 import { formatTime, loadRecords } from "../game/save";
 import { HEROES, type HeroId } from "../game/data/heroes";
@@ -7,7 +7,7 @@ import { SPELL_BY_ID } from "../game/data/magic";
 import { CHAPTERS, CHAPTER_ORDER, type ChapterId } from "../game/data/chapters";
 import { HelpModal } from "./HelpModal";
 
-export const VERSION = "0.5.0（第五階段）";
+export const VERSION = "0.5.1（第五階段＋御劍）";
 
 export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId; chapter: ChapterId; endless: boolean; onStart: (h: HeroId, c: ChapterId, endless: boolean) => void }) {
   const [help, setHelp] = useState(false);
@@ -16,6 +16,11 @@ export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId;
   const [en, setEn] = useState(endless);
   const [panel, setPanel] = useState<"shop" | "ach" | "codex" | "settings" | null>(null);
   const [shards, setShards] = useState(() => loadProfile().shards);
+  const [tier, setTier] = useState(() => loadSettings().swordTier);
+  const pickTier = (t: 12 | 36 | 108) => {
+    setTier(t);
+    saveSettings({ ...loadSettings(), swordTier: t });
+  };
   const rec = loadRecords();
   return (
     <div className="title">
@@ -44,6 +49,16 @@ export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId;
                 <div className="hero-stat">
                   生命 {h.maxHp}・開場：{h.start.join("、")}
                 </div>
+                {id === "shen" && (
+                  <div className="tier-pick" onClick={(e) => e.stopPropagation()}>
+                    <span>飛劍</span>
+                    {([12, 36, 108] as const).map((t) => (
+                      <button key={t} className={`tier-chip ${tier === t ? "on" : ""}`} onClick={() => { pickTier(t); setPick("shen"); }}>
+                        {t === 108 ? "108 把滿配" : `${t} 把`}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </button>
             );
           })}

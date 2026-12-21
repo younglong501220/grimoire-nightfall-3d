@@ -55,7 +55,7 @@ export function Joystick({ hostRef, onMove }: { hostRef: RefObject<HTMLDivElemen
     };
   }, [hostRef]);
 
-  if (!pos) return <div className="stick-hint">{"左半邊拖曳＝移動\n右半邊拖曳＝轉鏡頭"}</div>;
+  if (!pos) return <div className="stick-hint">{"左半邊拖曳＝移動\n右半邊輕點＝射飛劍、拖曳＝轉鏡頭"}</div>;
   return (
     <div className="stick" style={{ left: pos.bx - R, top: pos.by - R, width: R * 2, height: R * 2 }}>
       <div className="stick-knob" style={{ left: pos.kx - pos.bx + R - 24, top: pos.ky - pos.by + R - 24 }} />

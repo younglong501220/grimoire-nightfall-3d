@@ -2,7 +2,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { EnemyKind } from "../data/enemies";
-import { MAP_HALF, Sim, type SimEvent } from "../core/sim";
+import { MAP_HALF, Sim, type SimEvent, type SwordTier } from "../core/sim";
 import { buildGraveyard, type MapScene } from "./graveyard";
 import { buildForest } from "./forest";
 import { buildTundra } from "./tundra";
@@ -38,6 +38,8 @@ export interface HudSnapshot {
   law: TimeLawId;
   laws: TimeLawId[];
   activeLaw: { id: TimeLawId; left: number; dur: number } | null;
+  /** 有青霄劍陣時：幾把、現在環繞幾把 */
+  swords: { tier: number; ready: number } | null;
 }
 
 export interface ViewCallbacks {
@@ -312,7 +314,7 @@ export class GameView {
       { geo: box(0.05, 0.05, 0.22), color: 0x4a6ad8, pos: [0, 0, -0.36] },
     ]);
     const swordMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-    this.orbitSwords = new THREE.InstancedMesh(swordGeo, swordMat, 16);
+    this.orbitSwords = new THREE.InstancedMesh(swordGeo, swordMat, 120);
     this.swordShots = new THREE.InstancedMesh(swordGeo, swordMat, 60);
     const featherGeo = build([{ geo: cyl(0, 0.12, 0.7, 4), color: 0xffe9a0, rot: [Math.PI / 2, 0, 0], scale: [1, 1, 0.35] }]);
     this.feathers = new THREE.InstancedMesh(featherGeo, new THREE.MeshBasicMaterial({ vertexColors: true }), 160);
@@ -445,6 +447,15 @@ export class GameView {
     this.castSpell(HEROES[this.sim.player.hero].skills[i]);
   }
 
+  /** 換飛劍把數：12 → 36 → 108 → 12 */
+  cycleSwordTier(): SwordTier {
+    const order: SwordTier[] = [12, 36, 108];
+    const next = order[(order.indexOf(this.sim.swordTier) + 1) % 3];
+    this.sim.setSwordTier(next);
+    this.rings.spawn(this.sim.player.x, this.sim.player.z, 0x8fd8ff, 3.5, 0.5);
+    return next;
+  }
+
   castSpell(id: SpellId): void {
     if (!this.paused) this.sim.castSpell(id);
   }
@@ -569,25 +580,83 @@ export class GameView {
     this.zoom = THREE.MathUtils.clamp(this.zoom * (e.deltaY > 0 ? 1.08 : 0.92), 0.7, 1.45);
     this.updateSpawnDist();
   };
-  // 拖曳轉鏡頭：滑鼠任何一鍵按住拖曳；手機在畫面右半邊拖曳（左半邊是搖桿）
-  private onPointerDown = (e: PointerEvent) => {
-    if (this.drag) return;
-    if (e.pointerType !== "mouse") {
-      const r = this.container.getBoundingClientRect();
-      if (e.clientX - r.left < r.width * 0.5) return;
+  /** 螢幕座標 → 地面上的點 */
+  private groundAt(clientX: number, clientY: number): THREE.Vector3 | null {
+    const r = this.container.getBoundingClientRect();
+    const v = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(v, this.camera);
+    const hit = new THREE.Vector3();
+    return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit) ? hit : null;
+  }
+
+  /** 朝螢幕上那一點射出飛劍 */
+  private aimSwords(clientX: number, clientY: number): void {
+    if (this.paused) return;
+    const g = this.groundAt(clientX, clientY);
+    if (!g) return;
+    if (this.sim.launchSwords(g.x, g.z)) {
+      this.rings.spawn(g.x, g.z, 0x8fd8ff, 1.2, 0.35);
     }
+  }
+
+  /** 按住滑鼠左鍵：一直朝游標射 */
+  private aim: { id: number; x: number; y: number } | null = null;
+  /** 手機右半邊：輕點是射劍，拖曳是轉鏡頭 */
+  private tap: { id: number; x: number; y: number; t: number } | null = null;
+
+  // 滑鼠：左鍵射飛劍（沒有飛劍時左鍵拖曳轉鏡頭）；右鍵、中鍵或 Shift＋左鍵拖曳轉鏡頭
+  // 手機：右半邊輕點射飛劍、拖曳轉鏡頭（左半邊是搖桿）
+  private onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === "mouse") {
+      const swords = this.sim.player.stats.swordLevel > 0;
+      if (e.button === 0 && !e.shiftKey && swords) {
+        this.aim = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        this.aimSwords(e.clientX, e.clientY);
+        e.preventDefault();
+        return;
+      }
+      if (this.drag) return;
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: this.camYaw, pitch: this.camPitch };
+      e.preventDefault();
+      return;
+    }
+    const r = this.container.getBoundingClientRect();
+    if (e.clientX - r.left < r.width * 0.5) return;
+    if (this.drag) return;
+    this.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
     this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: this.camYaw, pitch: this.camPitch };
-    if (e.pointerType === "mouse") e.preventDefault();
   };
   private onPointerMove = (e: PointerEvent) => {
+    if (this.aim && e.pointerId === this.aim.id) {
+      this.aim.x = e.clientX;
+      this.aim.y = e.clientY;
+      return;
+    }
     if (!this.drag || e.pointerId !== this.drag.id) return;
+    // 手機：移動超過一點點才算拖曳（輕點不轉鏡頭）
+    if (this.tap && this.tap.id === e.pointerId && Math.hypot(e.clientX - this.tap.x, e.clientY - this.tap.y) < 12) return;
     const k = e.pointerType === "mouse" ? 0.006 : 0.009;
     this.camYaw = this.drag.yaw - (e.clientX - this.drag.x) * k;
     this.camPitch = THREE.MathUtils.clamp(this.drag.pitch + (e.clientY - this.drag.y) * k * 0.6, 0.38, 1.3);
   };
   private onPointerUp = (e: PointerEvent) => {
+    if (this.aim && e.pointerId === this.aim.id) this.aim = null;
+    if (this.tap && e.pointerId === this.tap.id) {
+      const quick = performance.now() - this.tap.t < 350 && Math.hypot(e.clientX - this.tap.x, e.clientY - this.tap.y) < 12;
+      if (quick && e.type === "pointerup") {
+        this.camYaw = this.drag?.yaw ?? this.camYaw;
+        this.aimSwords(e.clientX, e.clientY);
+      }
+      this.tap = null;
+    }
     if (this.drag && e.pointerId === this.drag.id) this.drag = null;
   };
+
+  /** 按住左鍵時持續朝游標射劍（每幀叫，冷卻由 sim 控制） */
+  private holdAim(): void {
+    if (this.aim) this.aimSwords(this.aim.x, this.aim.y);
+  }
 
   private readMove(): [number, number] {
     let x = this.stick.x;
@@ -685,6 +754,7 @@ export class GameView {
     if (this.keys.has("q")) this.camYaw += raw * 2.2;
     if (this.keys.has("e")) this.camYaw -= raw * 2.2;
     if (this.keys.has("q") || this.keys.has("e") || this.drag) this.updateSpawnDist();
+    this.holdAim();
     const [mx, mz] = this.readMove();
     sim.inputX = mx;
     sim.inputZ = mz;
@@ -739,6 +809,7 @@ export class GameView {
       law: p.law,
       laws: [...p.laws],
       activeLaw: this.sim.activeLaw ? { id: this.sim.activeLaw.id, left: this.sim.activeLaw.dur - this.sim.activeLaw.t, dur: this.sim.activeLaw.dur } : null,
+      swords: s.swordLevel > 0 ? { tier: this.sim.swordTier, ready: this.sim.swords.filter((w) => w.state === 0).length } : null,
     };
   }
 
@@ -1143,23 +1214,27 @@ export class GameView {
     this.feathers.count = nf;
     this.swordShots.instanceMatrix.needsUpdate = this.feathers.instanceMatrix.needsUpdate = true;
 
-    // 環身飛劍
+    // 青霄劍陣：環繞的劍沿圓周轉，射出和飛回的劍劍尖朝飛行方向
     const st = p.stats;
     n = 0;
     if (st.swordLevel > 0) {
-      const count = Math.max(0, st.swordCount - p.swordsOut);
-      const rings = st.evoSword ? [1.6, 2.5] : [1.7];
-      for (const r of rings) {
-        const per = st.evoSword ? Math.ceil(count / 2) : count;
-        for (let i = 0; i < per && n < 16; i++) {
-          const a = p.swordAngle * (r > 2 ? -1 : 1) + (i / Math.max(1, per)) * Math.PI * 2;
-          t.position.set(p.x + Math.sin(a) * r, 1.15 + Math.sin(this.time * 3 + i) * 0.08, p.z + Math.cos(a) * r);
-          // 劍尖朝外、沿著圓周飛
-          t.rotation.set(0, a + (r > 2 ? -Math.PI / 2 : Math.PI / 2), 0);
-          t.scale.setScalar(0.9);
-          t.updateMatrix();
-          this.orbitSwords.setMatrixAt(n++, t.matrix);
+      for (const w of sim.swords) {
+        if (n >= 120) break;
+        let yaw: number;
+        let y = 1.15 + Math.sin(this.time * 3 + w.slot) * 0.08;
+        if (w.state === 0) {
+          yaw = sim.swordOrbitPos(w.slot)[2];
+          y += Math.floor(w.slot / 40) * 0.12;
+        } else {
+          yaw = Math.atan2(w.vx, w.vz);
+          y = w.state === 1 ? 0.95 : 1.3;
+          if (w.state === 1 && dt > 0 && Math.random() < 0.35) this.particles.emit(w.x, y, w.z, 0, 0, 0, 0x8fd8ff, 0.35, 0.18);
         }
+        t.position.set(w.x, y, w.z);
+        t.rotation.set(0, yaw, 0);
+        t.scale.setScalar(this.sim.swordTier === 108 ? 0.72 : this.sim.swordTier === 36 ? 0.82 : 0.92);
+        t.updateMatrix();
+        this.orbitSwords.setMatrixAt(n++, t.matrix);
       }
     }
     this.orbitSwords.count = n;

@@ -4,10 +4,14 @@ import { Sim } from "../src/game/core/sim";
 function run(seed: number) {
   let s = seed;
   const rng = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const sim = new Sim((process.env.HERO as "eri" | "shen") || "eri", rng, (process.env.CHAPTER as "graveyard") || "graveyard", process.env.ENDLESS === "1");
+  const sim = new Sim((process.env.HERO as "eri" | "shen") || "eri", rng, (process.env.CHAPTER as "graveyard") || "graveyard", process.env.ENDLESS === "1", {}, (Number(process.env.TIER) || 36) as 36);
   const dt = 1 / 30;
   let t = 0;
-  while (t < 900 && (sim.status === "running" || sim.status === "levelup")) {
+  while (t < 900 && (sim.status === "running" || sim.status === "levelup" || sim.status === "chest")) {
+    if (sim.status === "chest") {
+      sim.closeChest();
+      continue;
+    }
     if (sim.status === "levelup") {
       const c = sim.choices;
       sim.choose(c[Math.floor(rng() * c.length)].id);

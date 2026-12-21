@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Sim, type SimEvent, type UpgradeChoice } from "../game/core/sim";
 import { CHAPTER_LENGTH } from "../game/data/enemies";
 import type { GameView, HudSnapshot } from "../game/render/GameView";
-import { finishRun, formatTime, loadProfile, loadRecords, recordRun, type Records } from "../game/save";
+import { finishRun, formatTime, loadProfile, loadRecords, loadSettings, recordRun, saveSettings, type Records } from "../game/save";
 import { music } from "../audio/music";
 import type { ChestReward } from "../game/core/sim";
 import type { Sfx } from "../audio/sfx";
@@ -141,7 +141,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       .then(({ GameView }) => {
         if (disposed || !hostRef.current) return;
         try {
-          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless, loadProfile().shop), { onHud: setHud, onEvent }, sfx);
+          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless, loadProfile().shop, loadSettings().swordTier), { onHud: setHud, onEvent }, sfx);
           viewRef.current = view;
           exposeTest(view);
           setLoading(false);
@@ -204,10 +204,22 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
     setChoices(sim.status === "levelup" ? [...sim.choices] : null);
   };
 
+  const cycleSwords = () => {
+    const t = viewRef.current?.cycleSwordTier();
+    if (t) saveSettings({ ...loadSettings(), swordTier: t });
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "f" && !e.repeat) cycleSwords();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const restart = () => {
     const view = viewRef.current;
     if (!view) return;
-    view.reset(new Sim(hero, Math.random, chapter, endless, loadProfile().shop));
+    view.reset(new Sim(hero, Math.random, chapter, endless, loadProfile().shop, loadSettings().swordTier));
     setChest(null);
     setResult(null);
     setChoices(null);
@@ -297,6 +309,19 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
             </div>
           )}
 
+          {h.swords && (
+            <button
+              className="sword-tier"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                cycleSwords();
+              }}
+              title="換飛劍把數（F）"
+            >
+              🗡 {h.swords.tier} 把<span className="sword-ready">待命 {h.swords.ready}</span>
+              <span className="sword-cycle">⇄{!touch && <kbd>F</kbd>}</span>
+            </button>
+          )}
           <div className="spell-row">
             {h.spells.map((sp, i) => {
               const def = SPELL_BY_ID[sp.id];
@@ -385,7 +410,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
             {!touch && <kbd>空白鍵</kbd>}
           </button>
 
-          {!touch && <div className="key-hint">WASD 移動・空白鍵 衝刺・1／2／3 招式・T 時間法則（R 換）・Q／E 或拖曳滑鼠 轉鏡頭・P 暫停</div>}
+          {!touch && <div className="key-hint">WASD 移動・左鍵 射飛劍（F 換把數）・空白鍵 衝刺・1／2／3 招式・T 時間法則（R 換）・Q／E 或右鍵拖曳 轉鏡頭・P 暫停</div>}
         </>
       )}
 

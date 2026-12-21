@@ -270,6 +270,38 @@ export type SimEvent =
 
 export type SimStatus = "running" | "levelup" | "chest" | "victory" | "over";
 
+/** 青霄劍陣的一把飛劍：環繞、飛出去、飛回來 */
+export interface FlySword {
+  slot: number;
+  /** 0 環繞；1 射出；2 飛回 */
+  state: 0 | 1 | 2;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  dist: number;
+  maxDist: number;
+  hit: number[];
+}
+
+export type SwordTier = 12 | 36 | 108;
+
+/** 每種把數的圈數：半徑、這圈幾把 */
+export const SWORD_RINGS: Record<SwordTier, [number, number][]> = {
+  12: [[1.7, 12]],
+  36: [
+    [1.6, 16],
+    [2.5, 20],
+  ],
+  108: [
+    [1.5, 24],
+    [2.3, 36],
+    [3.1, 48],
+  ],
+};
+/** 一次射出幾把 */
+export const SWORD_BATCH: Record<SwordTier, number> = { 12: 4, 36: 12, 108: 36 };
+
 /** 地上的寶箱（首領、精英掉的） */
 export interface Chest {
   id: number;
@@ -338,6 +370,12 @@ export class Sim {
   /** 這一場見過的魔物、觸發過的融合 */
   seen = new Set<string>();
   fusionsSeen = new Set<string>();
+  /** 青霄劍陣的飛劍 */
+  swords: FlySword[] = [];
+  swordTier: SwordTier = 36;
+  /** 上次手動射劍後過了幾秒（太久沒射就自動射） */
+  private manualSwordT = 99;
+  private swordLaunchCd = 0;
   /** 不死鳥之羽：還能復活幾次 */
   revives = 0;
   /** 命運骰子：還能重抽幾次 */
@@ -371,8 +409,9 @@ export class Sim {
   /** 金剛明王：還要砸幾下 */
   private avatarSlams: { x: number; z: number; t: number; left: number } | null = null;
 
-  constructor(hero: HeroId = "eri", rng: () => number = Math.random, chapter: ChapterId = "graveyard", endless = false, shop: Partial<Record<ShopId, number>> = {}) {
+  constructor(hero: HeroId = "eri", rng: () => number = Math.random, chapter: ChapterId = "graveyard", endless = false, shop: Partial<Record<ShopId, number>> = {}, swordTier: SwordTier = 36) {
     this.rng = rng;
+    this.swordTier = swordTier;
     this.chapter = chapter;
     this.endless = endless;
     const stats = { ...BASE_STATS };
@@ -952,43 +991,8 @@ export class Sim {
         p.missileCd = 0.1;
       }
     }
-    // 青霄劍陣：環身飛劍碰到就斬；定時朝敵人齊射
-    if (s.swordLevel > 0) {
-      p.swordAngle += dt * (s.evoSword ? 3.2 : 2.4);
-      p.swordOrbitCd -= dt;
-      if (p.swordOrbitCd <= 0) {
-        p.swordOrbitCd = 0.35;
-        const n = s.swordCount - p.swordsOut;
-        const rings = s.evoSword ? [1.6, 2.5] : [1.7];
-        for (const r of rings) {
-          const per = s.evoSword ? Math.ceil(n / 2) : n;
-          for (let i = 0; i < per; i++) {
-            const a = p.swordAngle * (r > 2 ? -1 : 1) + (i / Math.max(1, per)) * Math.PI * 2;
-            const sx = p.x + Math.sin(a) * r;
-            const sz = p.z + Math.cos(a) * r;
-            this.forNear(sx, sz, 1.4, (e) => {
-              if (Math.hypot(e.x - sx, e.z - sz) < e.radius + 0.35) this.damage(e, s.swordOrbitDamage * s.damageMult, "#bfefff");
-            });
-          }
-        }
-      }
-      p.swordCd -= dt;
-      if (p.swordCd <= 0) {
-        const targets = this.enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) < 13).sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
-        if (targets.length > 0) {
-          p.swordCd = s.swordCooldown;
-          const n = Math.min(s.swordCount, 3 + (s.evoSword ? 6 : s.swordLevel));
-          for (let i = 0; i < n; i++) {
-            const t = targets[i % targets.length];
-            const a = Math.atan2(t.x - p.x, t.z - p.z) + (i >= targets.length ? (this.rng() - 0.5) * 0.4 : 0);
-            this.missiles.push({ x: p.x, z: p.z, vx: Math.sin(a) * 16, vz: Math.cos(a) * 16, damage: s.swordDamage * s.damageMult, life: 0.9, pierce: 3, hit: [], kind: "sword", home: true, homeCd: 0 });
-          }
-          p.swordsOut = Math.min(s.swordCount, n);
-          this.events.push({ t: "volley" });
-        } else p.swordCd = 0.2;
-      }
-      if (p.swordsOut > 0 && p.swordCd < s.swordCooldown - 0.9) p.swordsOut = 0;
-    }
+    // 青霄劍陣：飛劍環繞身邊碰到就斬；手動朝指定地點射出一批，太久沒射就自動射向最近的魔物
+    if (s.swordLevel > 0) this.updateSwords(dt);
     // 逆轉五行陣
     if (s.formationLevel > 0) {
       p.formationCd -= dt;
@@ -1392,6 +1396,149 @@ export class Sim {
       }
     }
     if (this.pendingLevels > 0) this.openLevelUp();
+  }
+
+  // ───────── 青霄劍陣 ─────────
+  /** 換把數（12／36／108）：全部飛劍收回來重新排 */
+  setSwordTier(t: SwordTier): void {
+    this.swordTier = t;
+    this.swords = [];
+  }
+
+  /** 第 slot 把劍環繞時該在的位置 */
+  swordOrbitPos(slot: number): [number, number, number] {
+    const p = this.player;
+    let k = slot;
+    let ringIdx = 0;
+    for (const [r, n] of SWORD_RINGS[this.swordTier]) {
+      if (k < n) {
+        const dir = ringIdx % 2 === 0 ? 1 : -1;
+        const a = p.swordAngle * dir * (1 - ringIdx * 0.15) + (k / n) * Math.PI * 2 + ringIdx * 0.35;
+        return [p.x + Math.sin(a) * r, p.z + Math.cos(a) * r, a + (dir > 0 ? Math.PI / 2 : -Math.PI / 2)];
+      }
+      k -= n;
+      ringIdx++;
+    }
+    return [p.x, p.z, 0];
+  }
+
+  /** 朝 (tx, tz) 射出一批飛劍；manual 表示玩家自己按的 */
+  launchSwords(tx: number, tz: number, manual = true): boolean {
+    const p = this.player;
+    if (this.status !== "running" || p.stats.swordLevel <= 0) return false;
+    if (manual) this.manualSwordT = 0;
+    if (this.swordLaunchCd > 0) return false;
+    const orbiting = this.swords.filter((w) => w.state === 0);
+    if (orbiting.length === 0) return false;
+    orbiting.sort((a, b) => Math.hypot(a.x - tx, a.z - tz) - Math.hypot(b.x - tx, b.z - tz));
+    const batch = Math.round(SWORD_BATCH[this.swordTier] * (p.stats.evoSword ? 1.5 : 1));
+    const n = Math.min(batch, orbiting.length);
+    let bx = tx - p.x;
+    let bz = tz - p.z;
+    const len = Math.hypot(bx, bz);
+    if (len < 0.2) {
+      bx = p.dirX;
+      bz = p.dirZ;
+    } else {
+      bx /= len;
+      bz /= len;
+    }
+    const dist = Math.max(len, 5);
+    const spread = n > 12 ? 0.68 : n < 12 ? 0.32 : 0.46;
+    for (let i = 0; i < n; i++) {
+      const w = orbiting[i];
+      const ang = (n > 1 ? i / (n - 1) - 0.5 : 0) * spread;
+      const c = Math.cos(ang);
+      const sn = Math.sin(ang);
+      const ax = p.x + (bx * c - bz * sn) * dist;
+      const az = p.z + (bx * sn + bz * c) * dist;
+      const dx = ax - w.x;
+      const dz = az - w.z;
+      const d = Math.hypot(dx, dz) || 1;
+      w.state = 1;
+      w.vx = (dx / d) * 30;
+      w.vz = (dz / d) * 30;
+      w.dist = 0;
+      w.maxDist = Math.max(dist + 4.5, 17.5);
+      w.hit = [];
+    }
+    this.swordLaunchCd = 0.12;
+    this.events.push({ t: "volley" });
+    return true;
+  }
+
+  private updateSwords(dt: number): void {
+    const p = this.player;
+    const s = p.stats;
+    const total = this.swordTier;
+    if (this.swords.length !== total) {
+      this.swords = [];
+      for (let i = 0; i < total; i++) {
+        const [x, z] = this.swordOrbitPos(i);
+        this.swords.push({ slot: i, state: 0, x, z, vx: 0, vz: 0, dist: 0, maxDist: 0, hit: [] });
+      }
+    }
+    p.swordAngle += dt * (s.evoSword ? 3.0 : 2.2);
+    this.swordLaunchCd -= dt;
+    this.manualSwordT += dt;
+    const m = s.damageMult;
+    // 環繞的劍：把數越多，每把碰到的傷害越輕
+    p.swordOrbitCd -= dt;
+    const orbitTick = p.swordOrbitCd <= 0;
+    if (orbitTick) p.swordOrbitCd = 0.35;
+    const orbitDmg = s.swordOrbitDamage * m * Math.sqrt(12 / total);
+    const back = s.evoSword ? 38 : 26;
+    for (const w of this.swords) {
+      if (w.state === 0) {
+        const [x, z] = this.swordOrbitPos(w.slot);
+        w.x = x;
+        w.z = z;
+        if (orbitTick)
+          this.forNear(x, z, 1.4, (e) => {
+            if (Math.hypot(e.x - x, e.z - z) < e.radius + 0.35) this.damage(e, orbitDmg, "#bfefff");
+          });
+      } else if (w.state === 1) {
+        const step = 30 * dt;
+        w.x += w.vx * dt;
+        w.z += w.vz * dt;
+        w.dist += step;
+        // 飛過去的路上：小魔物一碰就死，精英和首領受重傷
+        this.forNear(w.x, w.z, 1.6, (e) => {
+          if (e.hp <= 0 || w.hit.includes(e.id)) return;
+          if (Math.hypot(e.x - w.x, e.z - w.z) > e.radius + 0.45) return;
+          w.hit.push(e.id);
+          if (e.boss) this.damage(e, s.swordDamage * 1.5 * m, "#bfefff", true);
+          else if (e.elite) this.damage(e, s.swordDamage * 4 * m, "#bfefff", true);
+          else this.damage(e, e.hp + 1, "#bfefff");
+        });
+        if (w.dist >= w.maxDist || Math.abs(w.x) > MAP_HALF + 4 || Math.abs(w.z) > MAP_HALF + 4) w.state = 2;
+      } else {
+        const [tx, tz] = this.swordOrbitPos(w.slot);
+        const dx = tx - w.x;
+        const dz = tz - w.z;
+        const d = Math.hypot(dx, dz);
+        const sp = back + s.speed;
+        if (d < sp * dt + 0.3) {
+          w.state = 0;
+          w.x = tx;
+          w.z = tz;
+        } else {
+          w.vx = (dx / d) * sp;
+          w.vz = (dz / d) * sp;
+          w.x += w.vx * dt;
+          w.z += w.vz * dt;
+        }
+      }
+    }
+    // 4 秒沒自己射，就自動射向最近的魔物（手機不點也能打）
+    p.swordCd -= dt;
+    if (this.manualSwordT > 4 && p.swordCd <= 0) {
+      const t = this.nearestEnemy(p.x, p.z, 13);
+      if (t) {
+        p.swordCd = s.swordCooldown;
+        this.launchSwords(t.x, t.z, false);
+      } else p.swordCd = 0.2;
+    }
   }
 
   // ───────── 升級 ─────────
