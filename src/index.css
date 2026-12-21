@@ -1243,3 +1243,4 @@ kbd {
 @media (max-width: 600px) {
   .sword-tier { bottom: auto; top: calc(160px + var(--safe-t)); right: 10px; font-size: 12px; padding: 5px 10px; }
 }
+.codex-howto { font-size: 13px; line-height: 1.6; padding: 8px 10px; border-radius: 10px; background: rgba(255, 211, 106, 0.08); border: 1px solid rgba(255, 211, 106, 0.3); color: #f3e6c4; }

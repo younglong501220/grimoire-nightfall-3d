@@ -131,6 +131,9 @@ export function CodexModal({ onClose }: { onClose: () => void }) {
       wide
     >
       <div className="codex-list">
+        {tab === "weapons" && <div className="codex-howto">怎麼用：武器都是自動攻擊，不用按鍵。升級時選到就學會，再選同一張會變強。只有青霄劍陣可以自己瞄準：電腦按滑鼠左鍵（按住連射），手機輕點畫面右半邊，F 鍵或右下的飛劍鈕換把數。</div>}
+        {tab === "skills" && <div className="codex-howto">怎麼用：每位主角有三招。電腦按 1、2、3（或 J、K、L），手機按右下的三個招式鈕，會自動瞄準。放完一招，畫面下方出現「接另一招＝融合」時，馬上放另一招就觸發融合。</div>}
+        {tab === "laws" && <div className="codex-howto">怎麼用：開場就會緩時，其他四種升級時學。時之砂（打魔物累積）夠了，電腦按 T，手機按右下的時鐘鈕施放。學會兩種以上時，按 R（或 Tab）、手機按時鐘旁的 ⇄ 切換要放哪一種。</div>}
         {tab === "monsters" &&
           MONSTER_ORDER.map((k) => {
             const seen = p.life.seen.includes(k);
