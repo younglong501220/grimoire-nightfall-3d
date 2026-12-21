@@ -72,6 +72,11 @@ export interface PlayerStats {
   talismanCooldown: number;
   talismanStun: number;
   talismanDamage: number;
+  /** 遲滯領域：身邊一圈魔物和彈幕變慢 */
+  slowFieldLevel: number;
+  slowFieldRadius: number;
+  /** 領域裡的速度倍率 */
+  slowFieldFactor: number;
   // 沈青川的三招
   ghostDamage: number;
   ghostCooldown: number;
@@ -154,6 +159,9 @@ export const BASE_STATS: PlayerStats = {
   talismanCooldown: 4,
   talismanStun: 1.5,
   talismanDamage: 30,
+  slowFieldLevel: 0,
+  slowFieldRadius: 3.2,
+  slowFieldFactor: 0.6,
   ghostDamage: 75,
   ghostCooldown: 2.4,
   pressDamage: 40,
@@ -199,6 +207,7 @@ export type UpgradeId =
   | "formation"
   | "shield"
   | "talisman"
+  | "slowfield"
   | "ghost"
   | "press"
   | "quake"
@@ -527,6 +536,21 @@ UPGRADES.push(
         s.talismanDamage += 15;
       }
       s.talismanLevel += 1;
+    },
+  },
+  {
+    id: "slowfield",
+    name: "遲滯領域",
+    desc: "時間法則的被動版：身邊 3.2 公尺內的魔物和彈幕一直變成 0.6 倍速，你不受影響。再拿：範圍更大、更慢。",
+    icon: "⏳",
+    kind: "defense",
+    maxLevel: 5,
+    apply: (s) => {
+      if (s.slowFieldLevel > 0) {
+        s.slowFieldRadius += 0.7;
+        s.slowFieldFactor = Math.max(0.35, s.slowFieldFactor - 0.06);
+      }
+      s.slowFieldLevel += 1;
     },
   },
   {

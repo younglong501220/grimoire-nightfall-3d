@@ -1138,3 +1138,26 @@ kbd {
   .hero-desc { display: none; }
   .hero-name { font-size: 19px; }
 }
+
+/* 第四階段：選地圖 */
+.chapter-pick { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 12px 0 8px; }
+.chapter-chip { display: flex; flex-direction: column; align-items: center; min-width: 92px; padding: 6px 10px; border-radius: 12px; border: 2px solid rgba(255,255,255,0.12); background: rgba(20,14,40,0.7); color: #ddd; cursor: pointer; transition: border-color .15s, transform .15s; }
+.chapter-chip:hover { transform: translateY(-1px); }
+.chapter-chip .chip-no { font-size: 11px; opacity: .7; }
+.chapter-chip .chip-name { font-size: 15px; font-weight: 700; letter-spacing: 1px; }
+.chip-done { color: #6dff9a; margin-left: 4px; font-size: 13px; }
+.chapter-chip.on.graveyard { border-color: #b99bff; }
+.chapter-chip.on.forest { border-color: #58e0a8; }
+.chapter-chip.on.tundra { border-color: #8fd8ff; }
+.chapter-chip.on.inferno { border-color: #ff7a3a; }
+.chapter-chip.on.endless { border-color: #ffd36a; }
+.chapter-card.forest { border-color: rgba(88,224,168,0.5); }
+.chapter-card.tundra { border-color: rgba(143,216,255,0.5); }
+.chapter-card.inferno { border-color: rgba(255,122,58,0.5); }
+.chapter-card.endless { border-color: rgba(255,211,106,0.55); }
+.chapter-desc { font-size: 13px; opacity: .8; margin: 4px 0; line-height: 1.5; }
+@media (max-width: 600px) {
+  .chapter-chip { min-width: 0; flex: 1 1 28%; padding: 5px 6px; }
+  .chapter-chip .chip-name { font-size: 13px; }
+  .chapter-desc { display: none; }
+}

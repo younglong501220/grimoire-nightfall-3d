@@ -1,11 +1,19 @@
 // 3D 畫面：每幀推進遊戲邏輯，再把法師、魔物、飛彈、晶石、特效畫出來。
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type { EnemyKind } from "../data/enemies";
 import { MAP_HALF, Sim, type SimEvent } from "../core/sim";
 import { buildGraveyard, type MapScene } from "./graveyard";
+import { buildForest } from "./forest";
+import { buildTundra } from "./tundra";
+import { buildInferno } from "./inferno";
+import type { ChapterId } from "../data/chapters";
+
+const MAP_BUILDERS: Record<ChapterId, () => MapScene> = { graveyard: buildGraveyard, forest: buildForest, tundra: buildTundra, inferno: buildInferno };
 import { AVATAR_LOOK, Character, HERO_LOOK, SHEN_LOOK, bossLook, charactersReady, loadCharacters } from "./characters";
 import { HEROES } from "../data/heroes";
 import { ball, build, cyl, box } from "./geo";
-import { makeMonsterStyles, type MonsterStyle } from "./monsters";
+import { makeMonsterStyles, type MonsterStyle, ProcBoss, SMALL_KINDS, type SmallKind } from "./monsters";
 import { Bolts, Particles, Rings } from "./fx";
 import type { Sfx } from "../../audio/sfx";
 import { LAW_BY_ID, type SpellId, type TimeLawId } from "../data/magic";
@@ -44,7 +52,7 @@ const MAX_GEM = 700;
 const PITCH = 0.86; // 鏡頭俯角（弧度）
 
 interface BossFig {
-  char: Character;
+  char: Character | ProcBoss;
   rune: THREE.Mesh;
   light: THREE.PointLight;
   dying: number;
@@ -68,8 +76,8 @@ export class GameView {
   private auraDisc: THREE.Mesh;
   private auraPulse = 0;
   private moon: THREE.DirectionalLight;
-  private styles: Record<"skeleton" | "wraith" | "ghoul", MonsterStyle>;
-  private enemyMeshes: Record<"skeleton" | "wraith" | "ghoul", THREE.InstancedMesh>;
+  private styles: Record<SmallKind, MonsterStyle>;
+  private enemyMeshes = {} as Record<SmallKind, THREE.InstancedMesh>;
   private shadows: THREE.InstancedMesh;
   private bosses = new Map<number, BossFig>();
   private missileCore: THREE.InstancedMesh;
@@ -91,6 +99,9 @@ export class GameView {
   private clock: THREE.Group;
   private clockHand: THREE.Mesh;
   private hitStop = 0;
+  private hemi: THREE.HemisphereLight;
+  private ambient: THREE.AmbientLight;
+  private mapChapter: ChapterId = "graveyard";
   private auraRing!: THREE.Mesh;
   private orbitSwords: THREE.InstancedMesh;
   private swordShots: THREE.InstancedMesh;
@@ -101,6 +112,8 @@ export class GameView {
   private formationTex: THREE.Texture;
   private shieldBubble: THREE.Mesh;
   private avatar: { char: Character; t: number } | null = null;
+  private slowField: THREE.Group;
+  private slowFieldTicks: THREE.Mesh;
   private numbers: HTMLDivElement;
   private numPool: { el: HTMLSpanElement; x: number; y: number; z: number; t: number; life: number }[] = [];
   private numNext = 0;
@@ -147,13 +160,9 @@ export class GameView {
     container.appendChild(renderer.domElement);
 
     // 地圖、燈光、霧
-    this.map = buildGraveyard();
-    this.scene.add(this.map.group);
-    this.sim.setColliders(this.map.colliders);
-    this.scene.background = new THREE.Color(this.map.fogColor);
-    this.scene.fog = new THREE.FogExp2(this.map.fogColor, 0.017);
-    this.scene.add(new THREE.HemisphereLight(0xa8b0ee, 0x3a3226, 1.7));
-    this.scene.add(new THREE.AmbientLight(0x5a5680, 0.8));
+    this.hemi = new THREE.HemisphereLight(0xa8b0ee, 0x3a3226, 1.7);
+    this.ambient = new THREE.AmbientLight(0x5a5680, 0.8);
+    this.scene.add(this.hemi, this.ambient);
     const moon = new THREE.DirectionalLight(0xc6d0ff, 1.7);
     moon.castShadow = true;
     moon.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
@@ -167,6 +176,7 @@ export class GameView {
     moon.shadow.bias = -0.0008;
     this.moon = moon;
     this.scene.add(moon, moon.target);
+    this.map = this.loadMap(sim.chapter);
 
     // 法師
     this.hero = new Character(this.heroLook());
@@ -188,8 +198,9 @@ export class GameView {
       this.scene.add(this.hero.root);
       for (const [id, f] of this.bosses) {
         if (!f.char.placeholder) continue;
-        this.scene.remove(f.char.root);
         const e = this.sim.enemies.find((x) => x.id === id);
+        if (e && e.kind !== "lord") continue;
+        this.scene.remove(f.char.root);
         f.char = new Character(bossLook(!!e?.boss?.final));
         this.scene.add(f.char.root);
       }
@@ -227,7 +238,7 @@ export class GameView {
       this.scene.add(m);
       return m;
     };
-    this.enemyMeshes = { skeleton: mk(this.styles.skeleton), wraith: mk(this.styles.wraith), ghoul: mk(this.styles.ghoul) };
+    for (const k of SMALL_KINDS) this.enemyMeshes[k] = mk(this.styles[k]);
     this.shadows = new THREE.InstancedMesh(
       new THREE.CircleGeometry(1, 16),
       new THREE.MeshBasicMaterial({ map: radialTexture("rgba(0,0,0,0.55)", "rgba(0,0,0,0)"), transparent: true, depthWrite: false }),
@@ -329,6 +340,32 @@ export class GameView {
     );
     this.shieldBubble.visible = false;
     this.scene.add(this.shieldBubble);
+
+    // 遲滯領域：腳下一圈像錶盤的金藍光圈
+    this.slowField = new THREE.Group();
+    const sfMat = new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    const sfRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1, 72), sfMat);
+    sfRing.rotation.x = -Math.PI / 2;
+    const sfDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 48),
+      new THREE.MeshBasicMaterial({ color: 0x5aa8ff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    sfDisc.rotation.x = -Math.PI / 2;
+    const tickGeos: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 12; i++) {
+      const g = new THREE.PlaneGeometry(0.03, i % 3 === 0 ? 0.14 : 0.07);
+      g.translate(0, 0.93, 0);
+      g.rotateZ((i / 12) * Math.PI * 2);
+      tickGeos.push(g);
+    }
+    this.slowFieldTicks = new THREE.Mesh(
+      mergeGeometries(tickGeos)!,
+      new THREE.MeshBasicMaterial({ color: 0xffe3a0, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.slowFieldTicks.rotation.x = -Math.PI / 2;
+    this.slowField.add(sfDisc, sfRing, this.slowFieldTicks);
+    this.slowField.visible = false;
+    this.scene.add(this.slowField);
     this.applyHeroStyle();
 
     // 傷害數字（HTML 疊在畫面上）
@@ -403,9 +440,43 @@ export class GameView {
     if (!this.paused) this.sim.dash();
   }
 
+  /** 依章節蓋地圖、換燈光和霧 */
+  private loadMap(chapter: ChapterId): MapScene {
+    const map = MAP_BUILDERS[chapter]();
+    this.mapChapter = chapter;
+    this.scene.add(map.group);
+    this.sim.setColliders(map.colliders);
+    this.scene.background = new THREE.Color(map.fogColor);
+    this.scene.fog = new THREE.FogExp2(map.fogColor, map.fogDensity ?? 0.017);
+    const l = map.lights ?? { sky: 0xa8b0ee, ground: 0x3a3226, hemi: 1.7, ambient: 0x5a5680, ambientI: 0.8, sun: 0xc6d0ff, sunI: 1.7 };
+    this.hemi.color.setHex(l.sky);
+    this.hemi.groundColor.setHex(l.ground);
+    this.hemi.intensity = l.hemi;
+    this.ambient.color.setHex(l.ambient);
+    this.ambient.intensity = l.ambientI;
+    this.moon.color.setHex(l.sun);
+    this.moon.intensity = l.sunI;
+    return map;
+  }
+
+  private unloadMap(): void {
+    this.scene.remove(this.map.group);
+    this.map.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+      else mat?.dispose();
+    });
+  }
+
   /** 換一場新的遊戲 */
   reset(sim: Sim): void {
     this.sim = sim;
+    if (sim.chapter !== this.mapChapter) {
+      this.unloadMap();
+      this.map = this.loadMap(sim.chapter);
+    }
     sim.setColliders(this.map.colliders);
     this.dead = false;
     for (const f of this.bosses.values()) {
@@ -621,6 +692,7 @@ export class GameView {
     if (s.formationLevel) weapons.push({ id: "formation", level: s.formationLevel });
     if (s.shieldLevel) weapons.push({ id: "shield", level: s.shieldLevel });
     if (s.talismanLevel) weapons.push({ id: "talisman", level: s.talismanLevel });
+    if (s.slowFieldLevel) weapons.push({ id: "slowfield", level: s.slowFieldLevel });
     const cdMax: Record<SpellId, number> = { fire: s.fireCooldown, chain: s.chainCooldown, meteor: s.meteorCooldown, ghost: s.ghostCooldown, press: s.pressCooldown, quake: s.quakeCooldown };
     return {
       hp: p.hp,
@@ -660,7 +732,7 @@ export class GameView {
           }
           break;
         case "kill": {
-          const style = e.kind === "lord" ? null : this.styles[e.kind];
+          const style = e.kind === "lord" || e.boss ? null : this.styles[e.kind];
           if (e.boss) {
             this.particles.burst(e.x, 1.5, e.z, 0xff5a3a, 90, 7, 0.6, 1.2, -3);
             this.particles.burst(e.x, 1.5, e.z, 0xffd27a, 60, 5, 0.5, 1.4, 1);
@@ -814,6 +886,15 @@ export class GameView {
           this.sfx.play("boss");
           this.shake = Math.max(this.shake, 0.6);
           break;
+        case "warn":
+          this.rings.spawn(e.x, e.z, e.color, e.radius, 0.7, 0.6);
+          break;
+        case "elite":
+          this.sfx.play("boss");
+          break;
+        case "spit":
+          if (this.hitSoundCd <= 0) this.sfx.play("shoot");
+          break;
         case "barrage": {
           this.sfx.play("barrage");
           const f = [...this.bosses.values()][0];
@@ -861,7 +942,7 @@ export class GameView {
     const sim = this.sim;
     const p = sim.player;
     this.hitSoundCd -= realDt;
-    this.map.update(this.time, realDt);
+    this.map.update(this.time, realDt, p.x, p.z);
 
     // 法師
     const h = this.hero;
@@ -902,11 +983,12 @@ export class GameView {
     const lawTint = new THREE.Color(1, 1, 1);
     if (lawId === "stop") lawTint.setRGB(0.55, 0.65, 0.95);
     else if (lawId === "slow") lawTint.setRGB(1.1, 0.95, 0.6);
-    const counts = { skeleton: 0, wraith: 0, ghoul: 0 };
+    const counts = {} as Record<SmallKind, number>;
+    for (const k of SMALL_KINDS) counts[k] = 0;
     let sh = 0;
     for (const e of sim.enemies) {
-      if (e.kind === "lord") {
-        this.syncBoss(e.id, e.x, e.z, e.yaw, e.flash, !!e.boss?.final, dt);
+      if (e.boss || e.kind === "lord") {
+        this.syncBoss(e.id, e.kind, e.x, e.z, e.yaw, e.flash, !!e.boss?.final, dt);
         this.setShadow(sh++, e.x, e.z, e.radius * 1.3);
         continue;
       }
@@ -925,6 +1007,13 @@ export class GameView {
       } else if (style.gait === "float") {
         y = 0.25 + Math.sin(ph * 0.6) * 0.12;
         rx = 0.25;
+      } else if (style.gait === "fly") {
+        y = 1.5 + Math.sin(ph * 0.5) * 0.25;
+        rz = Math.sin(ph * 0.9) * 0.25;
+        rx = e.mode === 2 ? 0.5 : 0.1;
+      } else if (style.gait === "quad") {
+        y = Math.abs(Math.sin(ph * 1.2)) * 0.1;
+        rx = Math.sin(ph * 1.2) * 0.06 + (e.mode === 1 ? -0.25 : e.mode === 2 ? 0.12 : 0);
       } else {
         y = Math.abs(Math.sin(ph * 0.7)) * 0.06;
         rz = Math.sin(ph * 0.7) * 0.18;
@@ -932,16 +1021,19 @@ export class GameView {
       }
       t.position.set(e.x, y, e.z);
       t.rotation.set(rx, e.yaw, rz, "YXZ");
-      t.scale.setScalar(style.scale);
+      t.scale.setScalar(style.scale * (e.elite ? 1.5 : 1) * (e.mode === 1 ? 1.08 + Math.sin(this.time * 30) * 0.04 : 1));
       t.updateMatrix();
       mesh.setMatrixAt(i, t.matrix);
       if (e.flash > 0) this.col.setRGB(3, 3, 3);
       else if (e.stun > 0) this.col.setRGB(0.8, 1.6, 2.2);
+      else if (e.mode === 1) this.col.setRGB(2.2, 1.2, 0.8);
+      else if (e.elite) this.col.setRGB(1.7 * lawTint.r, 1.35 * lawTint.g, 0.55 * lawTint.b);
       else this.col.copy(lawTint);
+      if (e.elite && dt > 0 && Math.random() < 0.3) this.particles.emit(e.x + (Math.random() - 0.5), 0.3 + Math.random() * 1.5, e.z + (Math.random() - 0.5), 0, 1.2, 0, 0xffd36a, 0.35, 0.6);
       mesh.setColorAt(i, this.col);
       if (sh < MAX_ENEMY + 8) this.setShadow(sh++, e.x, e.z, e.radius * 1.4);
     }
-    for (const k of ["skeleton", "wraith", "ghoul"] as const) {
+    for (const k of SMALL_KINDS) {
       const m = this.enemyMeshes[k];
       m.count = Math.min(MAX_ENEMY, counts[k]);
       m.instanceMatrix.needsUpdate = true;
@@ -1065,6 +1157,14 @@ export class GameView {
     this.talismanCards.count = n;
     this.talismanCards.instanceMatrix.needsUpdate = true;
     t.rotation.set(0, 0, 0);
+
+    // 遲滯領域
+    this.slowField.visible = st.slowFieldLevel > 0 && !this.dead;
+    if (this.slowField.visible) {
+      this.slowField.position.set(p.x, 0.07, p.z);
+      this.slowField.scale.setScalar(st.slowFieldRadius);
+      this.slowFieldTicks.rotation.z = -this.time * 0.5;
+    }
 
     // 神光護罩
     this.shieldBubble.visible = st.shieldLevel > 0 && p.shieldReady && !this.dead;
@@ -1341,10 +1441,10 @@ export class GameView {
     this.shadows.setMatrixAt(i, t.matrix);
   }
 
-  private syncBoss(id: number, x: number, z: number, yaw: number, flash: number, final: boolean, dt: number): void {
+  private syncBoss(id: number, kind: EnemyKind, x: number, z: number, yaw: number, flash: number, final: boolean, dt: number): void {
     let f = this.bosses.get(id);
     if (!f) {
-      const char = new Character(bossLook(final));
+      const char = kind === "lord" ? new Character(bossLook(final)) : new ProcBoss(this.styles[kind], final ? 3.6 : 2.8, final ? 0x2a0a40 : 0x3a0a0a);
       const rune = new THREE.Mesh(
         new THREE.RingGeometry(1.9, 2.2, 6),
         new THREE.MeshBasicMaterial({ color: final ? 0xa46bff : 0xff3a3a, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false }),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Sim, type SimEvent, type UpgradeChoice } from "../game/core/sim";
 import { CHAPTER_LENGTH } from "../game/data/enemies";
 import type { GameView, HudSnapshot } from "../game/render/GameView";
-import { formatTime, recordRun, type Records } from "../game/save";
+import { formatTime, loadRecords, recordRun, type Records } from "../game/save";
 import type { Sfx } from "../audio/sfx";
 import { Joystick } from "./Joystick";
 import { LevelUpModal } from "./LevelUpModal";
@@ -10,9 +10,12 @@ import { ResultModal, type RunResult } from "./ResultModal";
 import { HelpModal } from "./HelpModal";
 import { LAW_BY_ID, SPELL_BY_ID } from "../game/data/magic";
 import type { HeroId } from "../game/data/heroes";
+import { CHAPTERS, type ChapterId } from "../game/data/chapters";
 
 interface Props {
   hero: HeroId;
+  chapter: ChapterId;
+  endless: boolean;
   sfx: Sfx;
   muted: boolean;
   onToggleMute: () => void;
@@ -30,6 +33,7 @@ const WEAPON_ICON: Record<string, { icon: string; name: string }> = {
   formation: { icon: "☯", name: "逆轉五行陣" },
   shield: { icon: "🛡", name: "五蘊神光護罩" },
   talisman: { icon: "📜", name: "定神符" },
+  slowfield: { icon: "⏳", name: "遲滯領域" },
   evo_missile: { icon: "🌌", name: "星河魔彈（進化）" },
   evo_sword: { icon: "⚔", name: "百八劍陣（進化）" },
   evo_blade: { icon: "☸", name: "九天輪刃（進化）" },
@@ -37,7 +41,7 @@ const WEAPON_ICON: Record<string, { icon: string; name: string }> = {
   evo_aura: { icon: "🔆", name: "五蘊神光（進化）" },
 };
 
-export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
+export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, onExit }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<GameView | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -51,6 +55,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
   const [fusion, setFusion] = useState<{ name: string; sub: string; n: number } | null>(null);
   const [flash, setFlash] = useState(0);
   const touch = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
+  const bestEndlessRef = useRef(loadRecords().endlessBest);
 
   const onEvent = useCallback((e: SimEvent) => {
     const view = viewRef.current;
@@ -66,16 +71,21 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
       if (sim.status === "levelup") setChoices([...sim.choices]);
     }
     else if (e.t === "boss") {
-      setBanner({ text: e.final ? "章末魔王現身" : "首領來襲", sub: e.final ? `${e.name}：打倒牠就能過關！` : `${e.name}：小心環形與螺旋彈幕，按衝刺可以穿過去`, final: e.final });
+      setBanner({ text: e.final ? "章末魔王現身" : "首領來襲", sub: e.final ? `${e.name}：打倒牠就能過關！` : `${e.name}：看到地上的紅圈就快躲開，按衝刺可以穿過彈幕`, final: e.final });
       window.setTimeout(() => setBanner(null), 4200);
+    } else if (e.t === "elite") {
+      setBanner({ text: "精英魔物出現", sub: `${e.name}：打倒牠會掉一堆晶石，還能回一點血`, final: false });
+      window.setTimeout(() => setBanner(null), 2600);
     } else if (e.t === "victory" || e.t === "gameover") {
       const cleared = e.t === "victory";
       const p = sim.player;
-      const { records, newBest } = recordRun({ time: sim.time, kills: sim.stats.kills, level: p.level, cleared, bosses: sim.stats.bosses });
+      const { records, newBest } = recordRun({ time: sim.time, kills: sim.stats.kills, level: p.level, cleared, bosses: sim.stats.bosses, chapter: sim.chapter, endless: sim.endless });
       window.setTimeout(
         () =>
           setResult({
             cleared,
+            chapter: sim.chapter,
+            endless: sim.endless,
             time: sim.time,
             kills: sim.stats.kills,
             level: p.level,
@@ -97,7 +107,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
       .then(({ GameView }) => {
         if (disposed || !hostRef.current) return;
         try {
-          view = new GameView(hostRef.current, new Sim(hero), { onHud: setHud, onEvent }, sfx);
+          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless), { onHud: setHud, onEvent }, sfx);
           viewRef.current = view;
           exposeTest(view);
           setLoading(false);
@@ -112,6 +122,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
       view?.dispose();
       viewRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onEvent, sfx]);
 
   // 暫停狀態同步到畫面
@@ -150,7 +161,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
   const restart = () => {
     const view = viewRef.current;
     if (!view) return;
-    view.reset(new Sim(hero));
+    view.reset(new Sim(hero, Math.random, chapter, endless));
     setResult(null);
     setChoices(null);
     setPaused(false);
@@ -161,13 +172,14 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
   const law = h ? LAW_BY_ID[h.law] : null;
   const lawClass = h?.activeLaw ? `law-${h.activeLaw.id}` : "";
   const timeLeft = h ? Math.max(0, CHAPTER_LENGTH - h.time) : CHAPTER_LENGTH;
+  const bestEndless = bestEndlessRef.current;
 
   return (
     <div className={`stage ${lawClass}`}>
       <div ref={hostRef} className="stage-3d" />
       {touch && !overlay && <Joystick hostRef={hostRef} onMove={(x, y) => viewRef.current?.setStick(x, y)} />}
 
-      {loading && !failed && <div className="center-note">召喚墓園中…</div>}
+      {loading && !failed && <div className="center-note">前往{CHAPTERS[chapter].name}…</div>}
       {failed && (
         <div className="modal-back">
           <div className="modal">
@@ -205,7 +217,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
             </div>
             <div className="hud-center">
               <div className="hud-time">{formatTime(h.time)}</div>
-              <div className="hud-sub">{timeLeft > 0 ? `魔王 ${formatTime(timeLeft)} 後現身` : "打倒章末魔王！"}</div>
+              <div className="hud-sub">{endless ? `無盡模式・最佳 ${formatTime(Math.max(bestEndless, h.time))}` : timeLeft > 0 ? `魔王 ${formatTime(timeLeft)} 後現身` : "打倒章末魔王！"}</div>
             </div>
             <div className="hud-right">
               <div className="hud-kills">☠ {h.kills}</div>
@@ -351,7 +363,7 @@ export function GameScreen({ hero, sfx, muted, onToggleMute, onExit }: Props) {
         <div className="modal-back">
           <div className="modal">
             <h2>暫停</h2>
-            <p className="muted">第一章・月蝕墓園　{h ? formatTime(h.time) : ""}</p>
+            <p className="muted">{endless ? "無盡模式" : CHAPTERS[chapter].no}・{CHAPTERS[chapter].name}　{h ? formatTime(h.time) : ""}</p>
             <div className="modal-col">
               <button className="btn primary" onClick={() => setPaused(false)}>
                 繼續

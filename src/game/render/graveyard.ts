@@ -2,14 +2,17 @@
 import * as THREE from "three";
 import { MAP_HALF, type Collider } from "../core/sim";
 import { ball, box, build, cyl, seeded } from "./geo";
+import type { MapLights } from "./mapkit";
 
 export interface MapScene {
   group: THREE.Group;
-  /** 每幀更新（火光閃爍、霧飄動） */
-  update: (t: number, dt: number) => void;
+  /** 每幀更新（火光閃爍、霧飄動）；cx、cz 是主角位置，飄浮粒子跟著走 */
+  update: (t: number, dt: number, cx?: number, cz?: number) => void;
   /** 擋路的東西 */
   colliders: Collider[];
   fogColor: number;
+  fogDensity?: number;
+  lights?: MapLights;
 }
 
 function groundTexture(): THREE.CanvasTexture {

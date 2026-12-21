@@ -1,7 +1,8 @@
 // 遊戲邏輯（不碰畫面）：法師、魔物、飛彈、晶石、升級。座標是公尺，地面是 x/z 平面。
 // 數值與節奏沿用 2D 極限倖存者；畫面那邊每幀讀這裡的狀態來畫。
 import { BASE_STATS, UPGRADES, UPGRADE_BY_ID, type PlayerStats, type UpgradeDef, type UpgradeId } from "../data/upgrades";
-import { BOSS_TIMES, CHAPTER_LENGTH, ENEMIES, type EnemyKind } from "../data/enemies";
+import { BOSS_TIMES, CHAPTER_LENGTH, ENDLESS_BOSS_EVERY, ENEMIES, type EnemyKind } from "../data/enemies";
+import { CHAPTERS, CHAPTER_ORDER, ENDLESS_SPAWNS, type BossDef, type BossMove, type ChapterId } from "../data/chapters";
 import { FUSIONS, LAW_BY_ID, fusionKey, type FusionKey, type SpellId, type TimeLawId } from "../data/magic";
 import { HEROES, type HeroId } from "../data/heroes";
 
@@ -71,6 +72,11 @@ export interface BossState {
   angle: number;
   final: boolean;
   tier: number;
+  moves: BossMove[];
+  minion: EnemyKind;
+  color: number;
+  /** 衝撞中：剩幾秒 */
+  charging: number;
 }
 
 export interface Enemy {
@@ -92,6 +98,17 @@ export interface Enemy {
   /** 麻痺（不能動） */
   stun: number;
   boss?: BossState;
+  /** 精英：體型大、血多、掉大晶石 */
+  elite?: boolean;
+  /** 行動計時（撲擊、衝撞、吐彈） */
+  aiT: number;
+  /** 0 一般；1 蓄力；2 衝刺中 */
+  mode: number;
+  /** 衝刺方向 */
+  cvx: number;
+  cvz: number;
+  /** 飛行魔物繞圈的方向 */
+  side: number;
 }
 
 export interface Missile {
@@ -222,6 +239,9 @@ export type SimEvent =
   | { t: "gem" }
   | { t: "levelup" }
   | { t: "boss"; name: string; final: boolean }
+  | { t: "warn"; x: number; z: number; radius: number; color: number }
+  | { t: "elite"; name: string }
+  | { t: "spit"; x: number; z: number }
   | { t: "barrage"; x: number; z: number }
   | { t: "hurt"; amount: number }
   | { t: "dash" }
@@ -302,6 +322,10 @@ export class Sim {
   private spawnCd = 0.5;
   private bossIndex = 0;
   private finalSpawned = false;
+  /** 第幾章；無盡模式也用它決定地圖 */
+  readonly chapter: ChapterId;
+  readonly endless: boolean;
+  private endlessBossAt = ENDLESS_BOSS_EVERY;
   private rng: () => number;
   private grid = new Map<number, Enemy[]>();
   /** 倒流用：每 0.1 秒記一次位置與生命 */
@@ -314,8 +338,10 @@ export class Sim {
   /** 金剛明王：還要砸幾下 */
   private avatarSlams: { x: number; z: number; t: number; left: number } | null = null;
 
-  constructor(hero: HeroId = "eri", rng: () => number = Math.random) {
+  constructor(hero: HeroId = "eri", rng: () => number = Math.random, chapter: ChapterId = "graveyard", endless = false) {
     this.rng = rng;
+    this.chapter = chapter;
+    this.endless = endless;
     const stats = { ...BASE_STATS };
     const h = HEROES[hero];
     stats.maxHp = h.maxHp;
@@ -460,6 +486,16 @@ export class Sim {
     if (l.id === "slow") return 0.25;
     if (l.id === "stop") return 0;
     return 1;
+  }
+
+  /** 遲滯領域裡的速度倍率（領域外是 1） */
+  fieldScale(x: number, z: number): number {
+    const st = this.player.stats;
+    if (st.slowFieldLevel <= 0) return 1;
+    const r = st.slowFieldRadius;
+    const dx = x - this.player.x;
+    const dz = z - this.player.z;
+    return dx * dx + dz * dz < r * r ? st.slowFieldFactor : 1;
   }
 
   get hasted(): boolean {
@@ -763,12 +799,22 @@ export class Sim {
       }
     }
 
+    // 無盡模式：每 2.5 分鐘一隻首領，四章的首領輪流，越來越硬；沒有章末魔王
+    if (this.endless) {
+      if (this.time >= this.endlessBossAt) {
+        this.endlessBossAt += ENDLESS_BOSS_EVERY;
+        this.bossIndex++;
+        const ch = CHAPTERS[CHAPTER_ORDER[(this.bossIndex - 1) % 4]];
+        const asFinal = this.bossIndex % 4 === 0;
+        this.spawnBoss(this.bossIndex, false, asFinal ? ch.final : ch.boss);
+      }
+    }
     // 首領：第 3、6、9 分鐘；第 10 分鐘章末魔王
-    if (this.bossIndex < BOSS_TIMES.length && this.time >= BOSS_TIMES[this.bossIndex]) {
+    else if (this.bossIndex < BOSS_TIMES.length && this.time >= BOSS_TIMES[this.bossIndex]) {
       this.bossIndex++;
       this.spawnBoss(this.bossIndex, false);
     }
-    if (!this.finalSpawned && this.time >= CHAPTER_LENGTH) {
+    if (!this.endless && !this.finalSpawned && this.time >= CHAPTER_LENGTH) {
       this.finalSpawned = true;
       // 章末魔王現身：場上小怪化成晶石退散，只剩零星魔物，專心打魔王
       for (let i = this.enemies.length - 1; i >= 0; i--) {
@@ -776,7 +822,7 @@ export class Sim {
         if (e.boss) continue;
         this.enemies.splice(i, 1);
         this.events.push({ t: "kill", kind: e.kind, x: e.x, z: e.z, boss: false });
-        if (i % 3 === 0) this.gems.push({ id: this.nextId++, x: e.x, z: e.z, value: e.xp, tier: e.kind === "ghoul" ? 1 : 0 });
+        if (i % 3 === 0) this.gems.push({ id: this.nextId++, x: e.x, z: e.z, value: e.xp, tier: e.xp >= 12 ? 1 : 0 });
       }
       this.spawnBoss(4, true);
     }
@@ -788,7 +834,7 @@ export class Sim {
     // 生怪
     this.spawnCd -= dt;
     if (this.spawnCd <= 0) {
-      this.spawnCd = this.finalSpawned ? 1.6 : Math.max(0.12, 0.75 - this.time * 0.005);
+      this.spawnCd = this.finalSpawned ? 1.6 : Math.max(this.endless ? 0.08 : 0.12, 0.75 - this.time * 0.005);
       if (this.enemies.length < MAX_ENEMIES) this.spawnEnemy();
     }
 
@@ -1207,9 +1253,10 @@ export class Sim {
     const es = this.enemyScale;
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
-      b.x += b.vx * dt * es;
-      b.z += b.vz * dt * es;
-      b.life -= dt * es;
+      const bs = es * this.fieldScale(b.x, b.z);
+      b.x += b.vx * dt * bs;
+      b.z += b.vz * dt * bs;
+      b.life -= dt * bs;
       const bd = Math.hypot(p.x - b.x, p.z - b.z);
       if (p.stats.evoAura && bd < p.stats.auraRadius) {
         this.bullets.splice(i, 1);
@@ -1237,7 +1284,7 @@ export class Sim {
         if (this.status !== "running") return;
         continue;
       }
-      if (e.boss) this.bossAttack(e, edt);
+      if (e.boss) this.bossAttack(e, edt * this.fieldScale(e.x, e.z));
       const dx = p.x - e.x;
       const dz = p.z - e.z;
       const d = Math.hypot(dx, dz) || 1;
@@ -1245,12 +1292,11 @@ export class Sim {
       else {
         let sp = e.speed;
         for (const z of this.zones) if (z.kind === "formation" && Math.abs(e.x - z.x) < z.r && Math.abs(e.z - z.z) < z.r && Math.hypot(e.x - z.x, e.z - z.z) < z.r) sp *= 0.4;
-        e.x += (dx / d) * sp * edt;
-        e.z += (dz / d) * sp * edt;
-        e.yaw = Math.atan2(dx, dz);
-        e.phase += edt * e.speed * 2.2;
+        // 遲滯領域：靠近主角的魔物整個慢下來（走路、蓄力、吐彈都慢）
+        const fs = this.fieldScale(e.x, e.z);
+        this.moveEnemy(e, dx, dz, d, sp, edt * fs);
       }
-      if (d < p.stats.radius + e.radius && p.dashing <= 0 && p.invuln <= 0 && e.stun <= 0) contact += e.damage * edt;
+      if (d < p.stats.radius + e.radius && p.dashing <= 0 && p.invuln <= 0 && e.stun <= 0) contact += e.damage * edt * this.fieldScale(e.x, e.z);
     }
     // 魔物之間互相推開，不疊成一團（時間停住時不推）
     if (edt > 0) for (const e of this.enemies) {
@@ -1270,7 +1316,7 @@ export class Sim {
       });
     }
     // 骷髏和憎惡會被障礙物擋住；幽魂會飄過去，首領太大直接踩過
-    if (edt > 0 && this.colliders.size > 0) for (const e of this.enemies) if (e.kind !== "wraith" && !e.boss) this.collide(e, e.radius * 0.8);
+    if (edt > 0 && this.colliders.size > 0) for (const e of this.enemies) if (!ENEMIES[e.kind].flying && !e.boss) this.collide(e, e.radius * 0.8);
     if (contact > 0) this.hurt(contact, true);
   }
 
@@ -1320,7 +1366,7 @@ export class Sim {
     if (evos.length > 0) pool.unshift(evos[0]);
     // 法術一開始就是 1 級，強化後從 2 級算起
     const base = (id: UpgradeId) => (["fire", "chain", "meteor", "ghost", "press", "quake"].includes(id) ? 1 : 0);
-    const unlocks = ["blade", "bomb", "bolt", "missile", "formation", "shield", "talisman"];
+    const unlocks = ["blade", "bomb", "bolt", "missile", "formation", "shield", "talisman", "slowfield"];
     const out: UpgradeChoice[] = pool.slice(0, 3).map((u) => {
       const cur = p.levels[u.id] ?? 0;
       return {
@@ -1372,56 +1418,238 @@ export class Sim {
     return [clamp(p.x + Math.sin(a) * dist, -MAP_HALF + 1, MAP_HALF - 1), clamp(p.z + Math.cos(a) * dist, -MAP_HALF + 1, MAP_HALF - 1)];
   }
 
+  private pickKind(): EnemyKind {
+    const table = this.endless ? ENDLESS_SPAWNS : CHAPTERS[this.chapter].spawns;
+    const ok = table.filter((t) => this.time >= (t.from ?? 0));
+    let total = 0;
+    for (const t of ok) total += t.weight;
+    let r = this.rng() * total;
+    for (const t of ok) {
+      r -= t.weight;
+      if (r <= 0) return t.kind;
+    }
+    return ok[0].kind;
+  }
+
   private spawnEnemy(): void {
-    const scale = 1 + this.time / 50;
-    const roll = this.rng();
-    let kind: EnemyKind = "skeleton";
-    if (roll < 0.28) kind = "wraith";
-    else if (roll < 0.42 && this.time > ENEMIES.ghoul.from) kind = "ghoul";
+    const kind = this.pickKind();
     const def = ENEMIES[kind];
     const [x, z] = this.spawnPos(this.spawnDist);
-    const hp = def.hp * scale;
-    this.enemies.push({
+    // 狼群一次來好幾隻；精英偶爾出現（一分鐘後）
+    const n = def.pack ? Math.min(def.pack, 2 + Math.floor(this.time / 200)) : 1;
+    for (let k = 0; k < n; k++) {
+      const elite = n === 1 && this.time > 60 && this.rng() < (this.endless ? 0.035 : 0.022);
+      this.addEnemy(kind, x + (k ? (this.rng() - 0.5) * 2.5 : 0), z + (k ? (this.rng() - 0.5) * 2.5 : 0), elite);
+    }
+  }
+
+  /** 放一隻小怪（召喚也用這個） */
+  private addEnemy(kind: EnemyKind, x: number, z: number, elite = false): Enemy {
+    const def = ENEMIES[kind];
+    const scale = (1 + this.time / 50) * (this.endless ? 1.1 : CHAPTERS[this.chapter].hpMult);
+    const hp = def.hp * scale * (elite ? 6 : 1);
+    const e: Enemy = {
       id: this.nextId++,
       kind,
-      name: def.name,
-      x,
-      z,
-      radius: def.radius,
-      speed: def.speed[0] + this.rng() * (def.speed[1] - def.speed[0]),
+      name: elite ? `精英・${def.name}` : def.name,
+      x: clamp(x, -MAP_HALF + 1, MAP_HALF - 1),
+      z: clamp(z, -MAP_HALF + 1, MAP_HALF - 1),
+      radius: def.radius * (elite ? 1.5 : 1),
+      speed: (def.speed[0] + this.rng() * (def.speed[1] - def.speed[0])) * (elite ? 0.9 : 1),
       hp,
       maxHp: hp,
-      damage: def.damage,
-      xp: def.xp,
+      damage: def.damage * (elite ? 1.5 : 1),
+      xp: def.xp * (elite ? 8 : 1),
       flash: 0,
       yaw: 0,
       phase: this.rng() * 10,
       stun: 0,
-    });
+      elite,
+      aiT: 1 + this.rng() * 2,
+      mode: 0,
+      cvx: 0,
+      cvz: 0,
+      side: this.rng() < 0.5 ? -1 : 1,
+    };
+    this.enemies.push(e);
+    if (elite) this.events.push({ t: "elite", name: e.name });
+    return e;
   }
 
-  private spawnBoss(tier: number, final: boolean): void {
-    const def = ENEMIES.lord;
+  /** 各種魔物的走法 */
+  private moveEnemy(e: Enemy, dx: number, dz: number, d: number, sp: number, edt: number): void {
+    const ai = e.boss ? (e.boss.charging > 0 ? "bosscharge" : "chase") : ENEMIES[e.kind].ai;
+    let mx = dx / d;
+    let mz = dz / d;
+    let face = true;
+    e.aiT -= edt;
+    switch (ai) {
+      case "bosscharge":
+        e.boss!.charging -= edt;
+        mx = e.cvx;
+        mz = e.cvz;
+        sp *= 4.2;
+        break;
+      case "lunge":
+        // 影狐妖：靠近到 7 公尺內，停一下再撲過去
+        if (e.mode === 0 && d < 7 && e.aiT <= 0) {
+          e.mode = 1;
+          e.aiT = 0.35;
+        } else if (e.mode === 1) {
+          sp = 0;
+          if (e.aiT <= 0) {
+            e.mode = 2;
+            e.aiT = 0.45;
+            e.cvx = mx;
+            e.cvz = mz;
+          }
+        } else if (e.mode === 2) {
+          mx = e.cvx;
+          mz = e.cvz;
+          sp *= 3.2;
+          if (e.aiT <= 0) {
+            e.mode = 0;
+            e.aiT = 2.5 + this.rng() * 1.5;
+          }
+        }
+        break;
+      case "swoop": {
+        // 夜鴉：遠的時候繞著你盤旋靠近，近了就俯衝
+        if (e.mode === 0) {
+          const tx = -mz * e.side;
+          const tz = mx * e.side;
+          const k = d > 5 ? 0.55 : 0.2;
+          mx = mx * (1 - k) + tx * k;
+          mz = mz * (1 - k) + tz * k;
+          if (d < 4.5 && e.aiT <= 0) {
+            e.mode = 2;
+            e.aiT = 0.6;
+            e.cvx = dx / d;
+            e.cvz = dz / d;
+          }
+        } else {
+          mx = e.cvx;
+          mz = e.cvz;
+          sp *= 1.9;
+          if (e.aiT <= 0) {
+            e.mode = 0;
+            e.aiT = 1.8 + this.rng();
+            e.side = -e.side;
+          }
+        }
+        break;
+      }
+      case "spit":
+        // 冰甲魔蠍：9 公尺內每 3 秒吐一顆冰錐
+        if (d < 9 && e.aiT <= 0) {
+          e.aiT = 3 + this.rng();
+          const a = Math.atan2(dx, dz);
+          for (const o of e.elite ? [-0.2, 0, 0.2] : [0]) this.bullets.push({ x: e.x, z: e.z, vx: Math.sin(a + o) * 5.2, vz: Math.cos(a + o) * 5.2, damage: 9, radius: 0.28, life: 3, color: 0x7fe6ff });
+          this.events.push({ t: "spit", x: e.x, z: e.z });
+        }
+        if (d < 4) sp *= 0.6;
+        break;
+      case "charge":
+        // 熔岩衝角獸：10 公尺內蓄力 0.7 秒，再朝當時的方向直線衝
+        if (e.mode === 0 && d < 10 && e.aiT <= 0) {
+          e.mode = 1;
+          e.aiT = 0.7;
+          this.events.push({ t: "warn", x: e.x, z: e.z, radius: e.radius * 1.8, color: 0xff6a2a });
+        } else if (e.mode === 1) {
+          sp = 0;
+          if (e.aiT <= 0) {
+            e.mode = 2;
+            e.aiT = 0.9;
+            e.cvx = mx;
+            e.cvz = mz;
+          }
+        } else if (e.mode === 2) {
+          mx = e.cvx;
+          mz = e.cvz;
+          sp *= 3.4;
+          face = false;
+          if (e.aiT <= 0) {
+            e.mode = 0;
+            e.aiT = 2.6 + this.rng();
+          }
+        }
+        break;
+      case "kite": {
+        // 修羅血翼魔：保持 6 公尺左右，繞著你丟火球
+        const want = 6;
+        const tx = -mz * e.side;
+        const tz = mx * e.side;
+        const k = d > want + 1 ? 1 : d < want - 1 ? -0.8 : 0;
+        mx = mx * k + tx * 0.7;
+        mz = mz * k + tz * 0.7;
+        if (d < 11 && e.aiT <= 0) {
+          e.aiT = 2.4 + this.rng();
+          const a = Math.atan2(dx, dz);
+          this.bullets.push({ x: e.x, z: e.z, vx: Math.sin(a) * 6.5, vz: Math.cos(a) * 6.5, damage: 10, radius: 0.32, life: 3, color: 0xff5a2a });
+          this.events.push({ t: "spit", x: e.x, z: e.z });
+        }
+        break;
+      }
+      case "slam":
+        // 深淵骨魔將：靠近 4 公尺內舉起骨斧，0.8 秒後砸地，震出一圈骨刺
+        if (e.mode === 0 && d < 4 && e.aiT <= 0) {
+          e.mode = 1;
+          e.aiT = 0.8;
+          this.events.push({ t: "warn", x: e.x, z: e.z, radius: 3.2, color: 0xff7a2a });
+        } else if (e.mode === 1) {
+          sp = 0;
+          if (e.aiT <= 0) {
+            e.mode = 0;
+            e.aiT = 4 + this.rng();
+            const n = e.elite ? 16 : 12;
+            for (let i = 0; i < n; i++) {
+              const a = (i / n) * Math.PI * 2;
+              this.bullets.push({ x: e.x, z: e.z, vx: Math.sin(a) * 5, vz: Math.cos(a) * 5, damage: 13, radius: 0.3, life: 1.1, color: 0xffb070 });
+            }
+            this.events.push({ t: "press", x: e.x, z: e.z, radius: 3, big: false });
+          }
+        }
+        break;
+    }
+    const len = Math.hypot(mx, mz) || 1;
+    e.x += (mx / len) * sp * edt;
+    e.z += (mz / len) * sp * edt;
+    if (face && sp > 0) e.yaw = Math.atan2(mx, mz);
+    else if (sp === 0) e.yaw = Math.atan2(dx, dz);
+    e.phase += edt * (sp > 0 ? Math.max(sp, e.speed) : 0.6) * 2.2;
+  }
+
+  private spawnBoss(tier: number, final: boolean, def?: BossDef): void {
+    const ch = CHAPTERS[this.chapter];
+    const bd = def ?? (final ? ch.final : ch.boss);
+    const base = ENEMIES.lord;
     const [x, z] = this.spawnPos(this.spawnDist + 3);
-    const hp = def.hp * (1 + tier * 0.75) * (final ? 1.3 : 1);
-    const name = final ? "墓園守夜魔王" : `${def.name}（第 ${tier} 隻）`;
+    const mult = this.endless ? 1 + tier * 0.55 : (1 + tier * 0.75) * ch.hpMult;
+    const hp = base.hp * mult * (final ? 1.3 : 1);
+    const name = final || this.endless ? bd.name : `${bd.name}（第 ${tier} 隻）`;
+    const big = final || (this.endless && bd === CHAPTERS[CHAPTER_ORDER[(tier - 1) % 4]].final);
     this.enemies.push({
       id: this.nextId++,
-      kind: "lord",
+      kind: bd.kind,
       name,
       x,
       z,
-      radius: final ? 1.45 : def.radius,
-      speed: final ? 2.3 : def.speed[0],
+      radius: big ? 1.45 : base.radius,
+      speed: big ? 2.3 : base.speed[0],
       hp,
       maxHp: hp,
-      damage: final ? 40 : def.damage,
-      xp: final ? 200 : def.xp,
+      damage: big ? 40 : base.damage,
+      xp: final ? 200 : big ? 120 : base.xp,
       flash: 0,
       yaw: 0,
       phase: 0,
       stun: 0,
-      boss: { timer: 1.5, pattern: 0, angle: 0, final, tier },
+      aiT: 0,
+      mode: 0,
+      cvx: 0,
+      cvz: 0,
+      side: 1,
+      boss: { timer: 1.5, pattern: 0, angle: 0, final: big, tier, moves: bd.moves, minion: bd.minion, color: bd.color, charging: 0 },
     });
     this.events.push({ t: "boss", name, final });
   }
@@ -1432,26 +1660,50 @@ export class Sim {
     st.angle += dt * 2.5;
     if (st.timer > 0) return;
     st.timer = st.final ? 1.4 : 1.8;
-    const pattern = st.pattern;
-    st.pattern = (pattern + 1) % 3;
+    const move = st.moves[st.pattern % st.moves.length];
+    st.pattern++;
     const shoot = (a: number, speed: number, damage: number, radius: number, color: number, life: number) => {
       this.bullets.push({ x: b.x, z: b.z, vx: Math.sin(a) * speed, vz: Math.cos(a) * speed, damage, radius, life, color });
     };
     const k = 1 / 40;
-    if (pattern === 0) {
+    const p = this.player;
+    const toward = Math.atan2(p.x - b.x, p.z - b.z);
+    if (move === "ring") {
       // 環形彈幕：16 顆（章末魔王 22 顆）
       const n = st.final ? 22 : 16;
-      for (let i = 0; i < n; i++) shoot((Math.PI * 2 * i) / n + st.angle, 190 * k, 16, 7 * k * 1.6, 0xef4444, 5);
-    } else if (pattern === 1) {
-      // 瞄準法師的三連發
-      const p = this.player;
-      const base = Math.atan2(p.x - b.x, p.z - b.z);
+      for (let i = 0; i < n; i++) shoot((Math.PI * 2 * i) / n + st.angle, 190 * k, 16, 7 * k * 1.6, st.color, 5);
+    } else if (move === "aimed") {
+      // 瞄準主角的三連發
       const spread = st.final ? [-0.5, -0.25, 0, 0.25, 0.5] : [-0.25, 0, 0.25];
-      for (const o of spread) shoot(base + o, 260 * k, 22, 9 * k * 1.6, 0xf59e0b, 4.5);
-    } else {
-      // 螺旋彈幕
+      for (const o of spread) shoot(toward + o, 260 * k, 22, 9 * k * 1.6, 0xf59e0b, 4.5);
+    } else if (move === "spiral") {
       const n = st.final ? 12 : 8;
-      for (let i = 0; i < n; i++) shoot((Math.PI * 2 * i) / n + st.angle * 1.5, 220 * k, 15, 6.5 * k * 1.6, 0xec4899, 4.5);
+      for (let i = 0; i < n; i++) shoot((Math.PI * 2 * i) / n + st.angle * 1.5, 220 * k, 15, 6.5 * k * 1.6, st.color, 4.5);
+    } else if (move === "charge") {
+      // 衝撞：朝主角直線衝 0.9 秒，地上先畫出警告
+      st.charging = 0.9;
+      b.cvx = Math.sin(toward);
+      b.cvz = Math.cos(toward);
+      st.timer += 0.6;
+      this.events.push({ t: "warn", x: b.x, z: b.z, radius: b.radius * 2.2, color: st.color });
+      return;
+    } else if (move === "summon") {
+      // 叫出一圈小怪
+      const n = st.final ? 6 : 4;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2 + st.angle;
+        this.addEnemy(st.minion, b.x + Math.sin(a) * 2.5, b.z + Math.cos(a) * 2.5);
+      }
+      this.events.push({ t: "warn", x: b.x, z: b.z, radius: 3, color: st.color });
+      return;
+    } else if (move === "slam") {
+      // 重擊地面：兩圈由內往外的震波
+      for (const [n, sp, off] of [
+        [20, 150, 0],
+        [20, 105, Math.PI / 20],
+      ] as const) for (let i = 0; i < n; i++) shoot((Math.PI * 2 * i) / n + off, sp * k, 18, 8 * k * 1.6, st.color, 4);
+      this.events.push({ t: "press", x: b.x, z: b.z, radius: 5, big: true });
+      return;
     }
     this.events.push({ t: "barrage", x: b.x, z: b.z });
   }
@@ -1462,7 +1714,7 @@ export class Sim {
     this.stats.kills++;
     const boss = !!e.boss;
     const pl = this.player;
-    pl.sand = Math.min(100, pl.sand + (boss ? 15 : e.kind === "ghoul" ? 2.5 : 1) * pl.stats.sandGain);
+    pl.sand = Math.min(100, pl.sand + (boss ? 15 : e.elite ? 8 : e.xp >= 12 ? 2.5 : 1) * pl.stats.sandGain);
     if (boss) this.stats.bosses++;
     this.events.push({ t: "kill", kind: e.kind, x: e.x, z: e.z, boss });
     if (boss) {
@@ -1472,17 +1724,28 @@ export class Sim {
         const a = (k / n) * Math.PI * 2;
         this.gems.push({ id: this.nextId++, x: e.x + Math.sin(a) * 1.6, z: e.z + Math.cos(a) * 1.6, value: Math.round(e.xp / n * 2), tier: 2 });
       }
-      if (e.boss!.final) {
+      if (e.boss!.final && !this.endless) {
         this.status = "victory";
         this.events.push({ t: "victory" });
       }
       return;
     }
-    this.gems.push({ id: this.nextId++, x: e.x, z: e.z, value: e.xp, tier: e.kind === "ghoul" ? 1 : 0 });
+    if (e.elite) {
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        this.gems.push({ id: this.nextId++, x: e.x + Math.sin(a), z: e.z + Math.cos(a), value: Math.round(e.xp / 5), tier: 2 });
+      }
+      pl.hp = Math.min(pl.stats.maxHp, pl.hp + 15);
+      this.events.push({ t: "heal", amount: 15 });
+      return;
+    }
+    this.gems.push({ id: this.nextId++, x: e.x, z: e.z, value: e.xp, tier: e.xp >= 12 ? 1 : 0 });
   }
 
   private damage(e: Enemy, amount: number, color: string, big = false): void {
     if (e.hp <= 0) return;
+    const armor = e.boss ? 0 : ENEMIES[e.kind].armor ?? 0;
+    if (armor) amount *= 1 - armor;
     e.hp -= amount;
     e.flash = 0.12;
     if (this.echoLog) this.echoLog.set(e.id, (this.echoLog.get(e.id) ?? 0) + amount);
