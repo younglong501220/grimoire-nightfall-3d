@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { music, type MusicMode } from "./audio/music";
 import type { HeroId } from "./game/data/heroes";
 import type { ChapterId } from "./game/data/chapters";
 import { Sfx } from "./audio/sfx";
@@ -18,6 +19,22 @@ export default function App() {
     return m;
   });
 
+  // 背景音樂：套用設定；第一次點畫面才能開始播
+  useEffect(() => {
+    const st = loadSettings();
+    music.configure({ muted: st.musicMuted, volume: st.musicVolume, mode: st.musicMode as MusicMode });
+    const unlock = () => music.unlock();
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+  useEffect(() => {
+    if (screen === "title") music.setScene("title");
+  }, [screen]);
+
   const toggleMute = () => {
     const m = !muted;
     setMuted(m);
@@ -32,6 +49,7 @@ export default function App() {
       endless={endless}
       onStart={(h, c, en) => {
         sfx.unlock();
+        music.unlock();
         setHero(h);
         setChapter(c);
         setEndless(en);

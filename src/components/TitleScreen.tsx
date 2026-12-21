@@ -1,17 +1,21 @@
 import { useState } from "react";
+import { loadProfile } from "../game/save";
+import { AchievementsModal, CodexModal, SettingsModal, ShardBadge, ShopModal } from "./MetaScreens";
 import { formatTime, loadRecords } from "../game/save";
 import { HEROES, type HeroId } from "../game/data/heroes";
 import { SPELL_BY_ID } from "../game/data/magic";
 import { CHAPTERS, CHAPTER_ORDER, type ChapterId } from "../game/data/chapters";
 import { HelpModal } from "./HelpModal";
 
-export const VERSION = "0.4.0（第四階段）";
+export const VERSION = "0.5.0（第五階段）";
 
 export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId; chapter: ChapterId; endless: boolean; onStart: (h: HeroId, c: ChapterId, endless: boolean) => void }) {
   const [help, setHelp] = useState(false);
   const [pick, setPick] = useState<HeroId>(hero);
   const [ch, setCh] = useState<ChapterId>(chapter);
   const [en, setEn] = useState(endless);
+  const [panel, setPanel] = useState<"shop" | "ach" | "codex" | "settings" | null>(null);
+  const [shards, setShards] = useState(() => loadProfile().shards);
   const rec = loadRecords();
   return (
     <div className="title">
@@ -83,6 +87,20 @@ export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId;
             玩法說明
           </button>
         </div>
+        <div className="title-menu">
+          <button className="btn" onClick={() => setPanel("shop")}>
+            📚 魔典書庫 <ShardBadge n={shards} />
+          </button>
+          <button className="btn" onClick={() => setPanel("ach")}>
+            🏆 成就
+          </button>
+          <button className="btn" onClick={() => setPanel("codex")}>
+            📖 圖鑑
+          </button>
+          <button className="btn" onClick={() => setPanel("settings")}>
+            ⚙ 設定
+          </button>
+        </div>
         {rec.runs > 0 && (
           <div className="title-rec">
             最佳紀錄　{formatTime(rec.bestTime)}・擊倒 {rec.maxKills}・Lv {rec.maxLevel}・已過關 {rec.clearedChapters.length} 章
@@ -91,6 +109,10 @@ export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId;
         <div className="title-ver">版本 {VERSION}</div>
       </div>
       {help && <HelpModal onClose={() => setHelp(false)} />}
+      {panel === "shop" && <ShopModal onClose={() => setPanel(null)} onChange={(p) => setShards(p.shards)} />}
+      {panel === "ach" && <AchievementsModal onClose={() => setPanel(null)} />}
+      {panel === "codex" && <CodexModal onClose={() => setPanel(null)} />}
+      {panel === "settings" && <SettingsModal onClose={() => setPanel(null)} />}
     </div>
   );
 }

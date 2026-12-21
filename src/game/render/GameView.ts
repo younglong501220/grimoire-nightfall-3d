@@ -113,6 +113,8 @@ export class GameView {
   private shieldBubble: THREE.Mesh;
   private avatar: { char: Character; t: number } | null = null;
   private slowField: THREE.Group;
+  private chestMeshes: THREE.InstancedMesh;
+  private chestBeams: THREE.InstancedMesh;
   private slowFieldTicks: THREE.Mesh;
   private numbers: HTMLDivElement;
   private numPool: { el: HTMLSpanElement; x: number; y: number; z: number; t: number; life: number }[] = [];
@@ -366,6 +368,29 @@ export class GameView {
     this.slowField.add(sfDisc, sfRing, this.slowFieldTicks);
     this.slowField.visible = false;
     this.scene.add(this.slowField);
+
+    // 寶箱：金邊木箱＋一道光柱，遠遠就看得到
+    const chestGeo = build([
+      { geo: box(0.9, 0.5, 0.6), color: 0x7a4a24, pos: [0, 0.25, 0] },
+      { geo: box(0.94, 0.22, 0.64), color: 0x8a5a2a, pos: [0, 0.62, 0] },
+      { geo: box(0.96, 0.06, 0.66), color: 0xffcf4a, pos: [0, 0.5, 0] },
+      { geo: box(0.08, 0.74, 0.66), color: 0xffcf4a, pos: [-0.3, 0.37, 0] },
+      { geo: box(0.08, 0.74, 0.66), color: 0xffcf4a, pos: [0.3, 0.37, 0] },
+      { geo: box(0.16, 0.16, 0.06), color: 0xfff0a0, pos: [0, 0.45, 0.33] },
+    ]);
+    this.chestMeshes = new THREE.InstancedMesh(chestGeo, new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x3a2400 }), 16);
+    const beamGeo = new THREE.CylinderGeometry(0.35, 0.6, 7, 12, 1, true);
+    beamGeo.translate(0, 3.5, 0);
+    this.chestBeams = new THREE.InstancedMesh(
+      beamGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffd36a, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+      16,
+    );
+    for (const m of [this.chestMeshes, this.chestBeams]) {
+      m.count = 0;
+      m.frustumCulled = false;
+      this.scene.add(m);
+    }
     this.applyHeroStyle();
 
     // 傷害數字（HTML 疊在畫面上）
@@ -886,6 +911,18 @@ export class GameView {
           this.sfx.play("boss");
           this.shake = Math.max(this.shake, 0.6);
           break;
+        case "chest":
+          this.sfx.play("levelup");
+          this.rings.spawn(e.x, e.z, 0xffd36a, 4, 0.6);
+          this.particles.burst(e.x, 0.8, e.z, 0xffd36a, 60, 6, 0.5, 1, 1);
+          break;
+        case "revive":
+          this.sfx.play("levelup");
+          this.rings.spawn(e.x, e.z, 0xff8a3a, 9, 0.8);
+          this.particles.burst(e.x, 1, e.z, 0xff8a3a, 120, 8, 0.6, 1.2, 2);
+          this.particles.burst(e.x, 1, e.z, 0xffe08a, 60, 5, 0.5, 1.2, 3);
+          this.shake = Math.max(this.shake, 0.6);
+          break;
         case "warn":
           this.rings.spawn(e.x, e.z, e.color, e.radius, 0.7, 0.6);
           break;
@@ -1157,6 +1194,27 @@ export class GameView {
     this.talismanCards.count = n;
     this.talismanCards.instanceMatrix.needsUpdate = true;
     t.rotation.set(0, 0, 0);
+
+    // 寶箱
+    n = 0;
+    for (const c of sim.chests) {
+      if (n >= 16) break;
+      t.position.set(c.x, Math.abs(Math.sin(this.time * 3 + c.id)) * 0.15, c.z);
+      t.rotation.set(0, this.time * 0.8 + c.id, 0);
+      t.scale.setScalar(Math.min(1, c.age * 3 + 0.2) * 1.2);
+      t.updateMatrix();
+      this.chestMeshes.setMatrixAt(n, t.matrix);
+      t.position.y = 0;
+      t.scale.set(1, 0.85 + Math.sin(this.time * 4 + c.id) * 0.15, 1);
+      t.updateMatrix();
+      this.chestBeams.setMatrixAt(n, t.matrix);
+      n++;
+      if (dt > 0 && Math.random() < 0.4) this.particles.emit(c.x + (Math.random() - 0.5) * 0.8, 0.3, c.z + (Math.random() - 0.5) * 0.8, 0, 2, 0, 0xffd36a, 0.4, 0.8);
+    }
+    this.chestMeshes.count = this.chestBeams.count = n;
+    this.chestMeshes.instanceMatrix.needsUpdate = this.chestBeams.instanceMatrix.needsUpdate = true;
+    t.rotation.set(0, 0, 0);
+    t.scale.setScalar(1);
 
     // 遲滯領域
     this.slowField.visible = st.slowFieldLevel > 0 && !this.dead;

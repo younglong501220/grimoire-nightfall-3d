@@ -5,6 +5,7 @@ import { BOSS_TIMES, CHAPTER_LENGTH, ENDLESS_BOSS_EVERY, ENEMIES, type EnemyKind
 import { CHAPTERS, CHAPTER_ORDER, ENDLESS_SPAWNS, type BossDef, type BossMove, type ChapterId } from "../data/chapters";
 import { FUSIONS, LAW_BY_ID, fusionKey, type FusionKey, type SpellId, type TimeLawId } from "../data/magic";
 import { HEROES, type HeroId } from "../data/heroes";
+import { applyShop, type ShopId } from "../data/meta";
 
 export const MAP_HALF = 70;
 
@@ -242,6 +243,8 @@ export type SimEvent =
   | { t: "warn"; x: number; z: number; radius: number; color: number }
   | { t: "elite"; name: string }
   | { t: "spit"; x: number; z: number }
+  | { t: "chest"; x: number; z: number }
+  | { t: "revive"; x: number; z: number }
   | { t: "barrage"; x: number; z: number }
   | { t: "hurt"; amount: number }
   | { t: "dash" }
@@ -265,7 +268,24 @@ export type SimEvent =
   | { t: "victory" }
   | { t: "gameover" };
 
-export type SimStatus = "running" | "levelup" | "victory" | "over";
+export type SimStatus = "running" | "levelup" | "chest" | "victory" | "over";
+
+/** 地上的寶箱（首領、精英掉的） */
+export interface Chest {
+  id: number;
+  x: number;
+  z: number;
+  /** 打開會拿到幾樣強化 */
+  rolls: number;
+  age: number;
+}
+
+export interface ChestReward {
+  icon: string;
+  name: string;
+  desc: string;
+  evolve?: boolean;
+}
 
 export interface UpgradeChoice {
   id: UpgradeId | "spring";
@@ -286,6 +306,8 @@ export interface RunStats {
   damage: number;
   gems: number;
   bosses: number;
+  elites: number;
+  chests: number;
 }
 
 const GRID = 2.5;
@@ -309,7 +331,18 @@ export class Sim {
   bullets: EnemyBullet[] = [];
   gems: Gem[] = [];
   events: SimEvent[] = [];
-  stats: RunStats = { kills: 0, damage: 0, gems: 0, bosses: 0 };
+  stats: RunStats = { kills: 0, damage: 0, gems: 0, bosses: 0, elites: 0, chests: 0 };
+  chests: Chest[] = [];
+  /** 剛打開的寶箱給了什麼 */
+  chestRewards: ChestReward[] = [];
+  /** 這一場見過的魔物、觸發過的融合 */
+  seen = new Set<string>();
+  fusionsSeen = new Set<string>();
+  /** 不死鳥之羽：還能復活幾次 */
+  revives = 0;
+  /** 命運骰子：還能重抽幾次 */
+  rerolls = 0;
+  private xpMult = 1;
   pendingLevels = 0;
   choices: UpgradeChoice[] = [];
   /** 魔物出現的距離（畫面那邊依視野設定） */
@@ -338,7 +371,7 @@ export class Sim {
   /** 金剛明王：還要砸幾下 */
   private avatarSlams: { x: number; z: number; t: number; left: number } | null = null;
 
-  constructor(hero: HeroId = "eri", rng: () => number = Math.random, chapter: ChapterId = "graveyard", endless = false) {
+  constructor(hero: HeroId = "eri", rng: () => number = Math.random, chapter: ChapterId = "graveyard", endless = false, shop: Partial<Record<ShopId, number>> = {}) {
     this.rng = rng;
     this.chapter = chapter;
     this.endless = endless;
@@ -350,6 +383,10 @@ export class Sim {
       stats.missileLevel = 0;
       stats.swordLevel = 1;
     }
+    const meta = applyShop(stats, shop);
+    this.revives = meta.revives;
+    this.rerolls = meta.rerolls;
+    this.xpMult = meta.xpMult;
     this.player = {
       hero,
       x: 0,
@@ -374,7 +411,7 @@ export class Sim {
       levels: {},
       spellCd: { fire: 0, chain: 0.5, meteor: 1.5, ghost: 0, press: 0.5, quake: 1.5 },
       lastSpell: null,
-      sand: 30,
+      sand: 30 + meta.sand,
       laws: ["slow"],
       law: "slow",
       invuln: 0,
@@ -589,6 +626,7 @@ export class Sim {
     const m = s.damageMult * s.fusionMult;
     const f = FUSIONS[key];
     this.events.push({ t: "fusion", key, name: f.name, sub: f.sub, x, z });
+    this.fusionsSeen.add(key);
     if (key === "fire+chain") {
       // 烈焰雷暴：大爆炸，再向四周放電弧
       this.forNear(x, z, 6.5, (e) => {
@@ -1331,7 +1369,7 @@ export class Sim {
         g.z += ((p.z - g.z) / (d || 1)) * pull * dt;
       }
       if (d < p.stats.radius + 0.35) {
-        p.xp += g.value;
+        p.xp += g.value * this.xpMult;
         this.stats.gems++;
         this.gems.splice(i, 1);
         this.events.push({ t: "gem" });
@@ -1341,6 +1379,16 @@ export class Sim {
           p.nextXp = Math.floor(p.nextXp * 1.35);
           this.pendingLevels++;
         }
+      }
+    }
+    // 寶箱：走過去就打開
+    for (let i = this.chests.length - 1; i >= 0; i--) {
+      const c = this.chests[i];
+      c.age += dt;
+      if (Math.hypot(p.x - c.x, p.z - c.z) < p.stats.radius + 0.9 && c.age > 0.6) {
+        this.chests.splice(i, 1);
+        this.openChest(c);
+        return;
       }
     }
     if (this.pendingLevels > 0) this.openLevelUp();
@@ -1387,21 +1435,58 @@ export class Sim {
     return out;
   }
 
+  /** 命運骰子：重抽這次的升級選項 */
+  reroll(): boolean {
+    if (this.status !== "levelup" || this.rerolls <= 0) return false;
+    this.rerolls--;
+    this.choices = this.rollChoices();
+    return true;
+  }
+
+  /** 打開寶箱：自動拿到幾樣強化（能進化就先進化） */
+  private openChest(c: Chest): void {
+    const p = this.player;
+    this.stats.chests++;
+    this.chestRewards = [];
+    for (let k = 0; k < c.rolls; k++) {
+      const pick = this.rollChoices().find((x) => x.id !== "spring");
+      if (!pick) {
+        p.hp = p.stats.maxHp;
+        this.chestRewards.push({ icon: "⛲", name: "生命泉水", desc: "生命回滿。" });
+        break;
+      }
+      this.applyUpgrade(pick.id as UpgradeId);
+      this.chestRewards.push({ icon: pick.icon, name: pick.name, desc: pick.isNew ? "新學會！" : pick.evolve ? "武器進化！" : `升到 Lv ${pick.nextLevel}`, evolve: pick.evolve });
+    }
+    this.status = "chest";
+    this.events.push({ t: "chest", x: c.x, z: c.z });
+  }
+
+  closeChest(): void {
+    if (this.status !== "chest") return;
+    this.status = "running";
+    this.chestRewards = [];
+    if (this.pendingLevels > 0) this.openLevelUp();
+  }
+
+  private applyUpgrade(id: UpgradeId): void {
+    const p = this.player;
+    const def = UPGRADE_BY_ID[id];
+    const heal = def.apply(p.stats);
+    if (def.law && !p.laws.includes(def.law)) {
+      p.laws.push(def.law);
+      p.law = def.law;
+    }
+    p.levels[id] = (p.levels[id] ?? 0) + 1;
+    if (heal) p.hp = p.stats.maxHp;
+  }
+
   choose(id: UpgradeChoice["id"]): void {
     if (this.status !== "levelup") return;
     const p = this.player;
     if (id === "spring") {
       p.hp = Math.min(p.stats.maxHp, p.hp + 40);
-    } else {
-      const def = UPGRADE_BY_ID[id];
-      const heal = def.apply(p.stats);
-      if (def.law && !p.laws.includes(def.law)) {
-        p.laws.push(def.law);
-        p.law = def.law;
-      }
-      p.levels[id] = (p.levels[id] ?? 0) + 1;
-      if (heal) p.hp = p.stats.maxHp;
-    }
+    } else this.applyUpgrade(id);
     this.pendingLevels--;
     if (this.pendingLevels > 0) {
       this.choices = this.rollChoices();
@@ -1472,6 +1557,7 @@ export class Sim {
       side: this.rng() < 0.5 ? -1 : 1,
     };
     this.enemies.push(e);
+    this.seen.add(kind);
     if (elite) this.events.push({ t: "elite", name: e.name });
     return e;
   }
@@ -1651,6 +1737,7 @@ export class Sim {
       side: 1,
       boss: { timer: 1.5, pattern: 0, angle: 0, final: big, tier, moves: bd.moves, minion: bd.minion, color: bd.color, charging: 0 },
     });
+    this.seen.add(bd.kind);
     this.events.push({ t: "boss", name, final });
   }
 
@@ -1724,6 +1811,7 @@ export class Sim {
         const a = (k / n) * Math.PI * 2;
         this.gems.push({ id: this.nextId++, x: e.x + Math.sin(a) * 1.6, z: e.z + Math.cos(a) * 1.6, value: Math.round(e.xp / n * 2), tier: 2 });
       }
+      this.chests.push({ id: this.nextId++, x: e.x, z: e.z, rolls: e.boss!.final ? 3 : 1, age: 0 });
       if (e.boss!.final && !this.endless) {
         this.status = "victory";
         this.events.push({ t: "victory" });
@@ -1731,6 +1819,8 @@ export class Sim {
       return;
     }
     if (e.elite) {
+      this.stats.elites++;
+      if (this.rng() < 0.3) this.chests.push({ id: this.nextId++, x: e.x, z: e.z, rolls: 1, age: 0 });
       for (let k = 0; k < 5; k++) {
         const a = (k / 5) * Math.PI * 2;
         this.gems.push({ id: this.nextId++, x: e.x + Math.sin(a), z: e.z + Math.cos(a), value: Math.round(e.xp / 5), tier: 2 });
@@ -1772,6 +1862,16 @@ export class Sim {
     if (!contact || p.hurtFlash <= 0) {
       p.hurtFlash = 0.25;
       this.events.push({ t: "hurt", amount });
+    }
+    if (p.hp <= 0 && this.revives > 0) {
+      // 不死鳥之羽：浴火重生，震開身邊魔物、清掉彈幕
+      this.revives--;
+      p.hp = p.stats.maxHp * 0.6;
+      p.invuln = 2.5;
+      this.bullets.length = 0;
+      this.pressWave(p.x, p.z, 8, 60 * p.stats.damageMult, 2);
+      this.events.push({ t: "revive", x: p.x, z: p.z });
+      return;
     }
     if (p.hp <= 0) {
       p.hp = 0;

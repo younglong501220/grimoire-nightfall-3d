@@ -3,7 +3,7 @@ import type { UpgradeChoice } from "../game/core/sim";
 
 const KIND: Record<UpgradeChoice["kind"], string> = { attack: "攻擊", defense: "防禦", utility: "輔助" };
 
-export function LevelUpModal({ level, choices, onChoose }: { level: number; choices: UpgradeChoice[]; onChoose: (id: UpgradeChoice["id"]) => void }) {
+export function LevelUpModal({ level, choices, onChoose, rerolls = 0, onReroll }: { level: number; choices: UpgradeChoice[]; onChoose: (id: UpgradeChoice["id"]) => void; rerolls?: number; onReroll?: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const i = Number(e.key) - 1;
@@ -36,6 +36,11 @@ export function LevelUpModal({ level, choices, onChoose }: { level: number; choi
             </button>
           ))}
         </div>
+        {rerolls > 0 && onReroll && (
+          <button className="btn reroll-btn" onClick={onReroll}>
+            🎲 重抽（剩 {rerolls} 次）
+          </button>
+        )}
       </div>
     </div>
   );

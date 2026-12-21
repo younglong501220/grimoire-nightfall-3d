@@ -19,6 +19,10 @@ export interface RunResult {
   bosses: number;
   records: Records;
   newBest: string[];
+  shards: number;
+  bonus: number;
+  totalShards: number;
+  unlocked: string[];
 }
 
 export function ResultModal({ result: r, onRetry, onExit }: { result: RunResult; onRetry: () => void; onExit: () => void }) {
@@ -57,6 +61,14 @@ export function ResultModal({ result: r, onRetry, onExit }: { result: RunResult;
             <b>總傷害</b>
             <span>{Math.round(r.damage).toLocaleString()}</span>
           </div>
+        </div>
+        <div className="result-shards">
+          💎 這場拿到 <b>{r.shards}</b> 魔晶{r.bonus > 0 ? `，成就獎勵 +${r.bonus}` : ""}，現在共有 {r.totalShards}。回標題到「魔典書庫」可以買永久強化。
+          {r.unlocked.map((a) => (
+            <div key={a} className="result-ach">
+              🏆 完成成就：{a}
+            </div>
+          ))}
         </div>
         <p className="muted small">
           最佳紀錄：{formatTime(r.records.bestTime)}・{r.records.maxKills} 隻・Lv {r.records.maxLevel}・已過關 {r.records.clearedChapters.length} 章

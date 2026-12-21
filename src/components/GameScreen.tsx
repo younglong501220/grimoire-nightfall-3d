@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Sim, type SimEvent, type UpgradeChoice } from "../game/core/sim";
 import { CHAPTER_LENGTH } from "../game/data/enemies";
 import type { GameView, HudSnapshot } from "../game/render/GameView";
-import { formatTime, loadRecords, recordRun, type Records } from "../game/save";
+import { finishRun, formatTime, loadProfile, loadRecords, recordRun, type Records } from "../game/save";
+import { music } from "../audio/music";
+import type { ChestReward } from "../game/core/sim";
 import type { Sfx } from "../audio/sfx";
 import { Joystick } from "./Joystick";
 import { LevelUpModal } from "./LevelUpModal";
@@ -54,6 +56,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
   const [loading, setLoading] = useState(true);
   const [fusion, setFusion] = useState<{ name: string; sub: string; n: number } | null>(null);
   const [flash, setFlash] = useState(0);
+  const [chest, setChest] = useState<ChestReward[] | null>(null);
   const touch = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
   const bestEndlessRef = useRef(loadRecords().endlessBest);
 
@@ -65,6 +68,15 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       setFusion((f) => ({ name: e.name, sub: e.sub, n: (f?.n ?? 0) + 1 }));
       setFlash((n) => n + 1);
       window.setTimeout(() => setFusion((f) => (f && f.name === e.name ? null : f)), 2100);
+      return;
+    }
+    if (e.t === "chest") {
+      setChest([...sim.chestRewards]);
+      return;
+    }
+    if (e.t === "revive") {
+      setBanner({ text: "浴火重生", sub: "不死鳥之羽燒起來了：回復六成生命，身邊魔物被震開", final: false });
+      window.setTimeout(() => setBanner(null), 2600);
       return;
     }
     if (e.t === "levelup") {
@@ -80,6 +92,24 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       const cleared = e.t === "victory";
       const p = sim.player;
       const { records, newBest } = recordRun({ time: sim.time, kills: sim.stats.kills, level: p.level, cleared, bosses: sim.stats.bosses, chapter: sim.chapter, endless: sim.endless });
+      const keys = Object.keys(p.levels);
+      const meta = finishRun({
+        hero: p.hero,
+        chapter: sim.chapter,
+        endless: sim.endless,
+        cleared,
+        time: sim.time,
+        kills: sim.stats.kills,
+        elites: sim.stats.elites,
+        bosses: sim.stats.bosses,
+        chests: sim.stats.chests,
+        level: p.level,
+        seen: [...sim.seen],
+        fusions: [...sim.fusionsSeen],
+        evolutions: keys.filter((k) => k.startsWith("evo_")),
+        upgrades: keys,
+        laws: p.laws,
+      });
       window.setTimeout(
         () =>
           setResult({
@@ -93,6 +123,10 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
             bosses: sim.stats.bosses,
             records,
             newBest,
+            shards: meta.shards,
+            bonus: meta.bonus,
+            totalShards: meta.profile.shards,
+            unlocked: meta.unlocked.map((a) => `${a.icon} ${a.name}（+${a.reward}）`),
           }),
         cleared ? 1600 : 1800,
       );
@@ -107,7 +141,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       .then(({ GameView }) => {
         if (disposed || !hostRef.current) return;
         try {
-          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless), { onHud: setHud, onEvent }, sfx);
+          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless, loadProfile().shop), { onHud: setHud, onEvent }, sfx);
           viewRef.current = view;
           exposeTest(view);
           setLoading(false);
@@ -126,7 +160,19 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
   }, [onEvent, sfx]);
 
   // 暫停狀態同步到畫面
-  const overlay = paused || help || !!choices || !!result;
+  const overlay = paused || help || !!choices || !!result || !!chest;
+  // 背景音樂：依地圖換曲；首領在場換首領戰；暫停時停
+  useEffect(() => {
+    music.setScene(endless ? "endless" : chapter);
+  }, [chapter, endless]);
+  const bossOn = !!hud?.boss;
+  useEffect(() => {
+    music.setBoss(bossOn);
+  }, [bossOn]);
+  useEffect(() => {
+    music.setPaused(paused || help);
+    return () => music.setPaused(false);
+  }, [paused, help]);
   useEffect(() => {
     if (viewRef.current) viewRef.current.paused = paused || help || !!result;
   }, [paused, help, result]);
@@ -161,7 +207,8 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
   const restart = () => {
     const view = viewRef.current;
     if (!view) return;
-    view.reset(new Sim(hero, Math.random, chapter, endless));
+    view.reset(new Sim(hero, Math.random, chapter, endless, loadProfile().shop));
+    setChest(null);
     setResult(null);
     setChoices(null);
     setPaused(false);
@@ -357,7 +404,48 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
         </div>
       )}
 
-      {choices && h && <LevelUpModal level={h.level} choices={choices} onChoose={choose} />}
+      {choices && h && !chest && (
+        <LevelUpModal
+          level={h.level}
+          choices={choices}
+          onChoose={choose}
+          rerolls={viewRef.current?.sim.rerolls ?? 0}
+          onReroll={() => {
+            const sim = viewRef.current?.sim;
+            if (sim?.reroll()) setChoices([...sim.choices]);
+          }}
+        />
+      )}
+      {chest && (
+        <div className="modal-back">
+          <div className="modal chest-modal">
+            <h2>🎁 寶箱打開了！</h2>
+            <div className="chest-list">
+              {chest.map((r, i) => (
+                <div key={i} className={`chest-item ${r.evolve ? "evo" : ""}`}>
+                  <div className="chest-icon">{r.icon}</div>
+                  <div>
+                    <b>{r.name}</b>
+                    <div className="muted small">{r.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <button
+              className="btn primary"
+              onClick={() => {
+                const sim = viewRef.current?.sim;
+                setChest(null);
+                if (!sim) return;
+                sim.closeChest();
+                setChoices(sim.status === "levelup" ? [...sim.choices] : null);
+              }}
+            >
+              繼續戰鬥
+            </button>
+          </div>
+        </div>
+      )}
 
       {paused && !help && !result && (
         <div className="modal-back">
