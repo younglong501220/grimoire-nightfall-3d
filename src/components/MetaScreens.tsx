@@ -217,6 +217,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     saveSettings(ns);
     music.configure({ muted: ns.musicMuted, volume: ns.musicVolume, mode: ns.musicMode as MusicMode });
   };
+  const saveOnly = (patch: Partial<typeof s>) => {
+    const ns = { ...s, ...patch };
+    setS(ns);
+    saveSettings(ns);
+  };
   return (
     <Shell title="設定" onClose={onClose}>
       <div className="set-row">
@@ -243,6 +248,22 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       <div className="set-row">
         <span>音效</span>
         <span className="muted small">遊戲中右上角的喇叭可以開關</span>
+      </div>
+      <div className="set-row col">
+        <span>畫質</span>
+        <select value={s.quality} onChange={(e) => saveOnly({ quality: e.target.value as typeof s.quality })}>
+          <option value="auto">自動（太卡會自動降低）</option>
+          <option value="high">高（陰影、特效全開）</option>
+          <option value="medium">中（解析度稍降，特效減少）</option>
+          <option value="low">低（關陰影，最省電）</option>
+        </select>
+        <span className="muted small">遊戲中按暫停也可以改</span>
+      </div>
+      <div className="set-row">
+        <span>顯示每秒格數</span>
+        <button className={`toggle ${s.showFps ? "on" : ""}`} onClick={() => saveOnly({ showFps: !s.showFps })}>
+          {s.showFps ? "開" : "關"}
+        </button>
       </div>
     </Shell>
   );

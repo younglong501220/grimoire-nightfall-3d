@@ -1,0 +1,17 @@
+{
+  "name": "魔典殘夜 3D Grimoire Nightfall 3D",
+  "short_name": "魔典殘夜",
+  "description": "3D 魔法生存動作遊戲：月蝕墓園、暗影森林、虛空冰原、煉獄深淵四章，加上無盡模式。",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#1b1a2e",
+  "theme_color": "#1b1a2e",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

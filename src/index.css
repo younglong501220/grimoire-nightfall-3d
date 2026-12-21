@@ -1244,3 +1244,29 @@ kbd {
   .sword-tier { bottom: auto; top: calc(160px + var(--safe-t)); right: 10px; font-size: 12px; padding: 5px 10px; }
 }
 .codex-howto { font-size: 13px; line-height: 1.6; padding: 8px 10px; border-radius: 10px; background: rgba(255, 211, 106, 0.08); border: 1px solid rgba(255, 211, 106, 0.3); color: #f3e6c4; }
+
+/* 第六階段：畫質與提示 */
+.hud-fps { display: block; font-size: 11px; font-weight: 400; color: #b8f5c8; opacity: .85; text-align: right; }
+.pause-set { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 14px; }
+.pause-set .chips { display: flex; gap: 6px; }
+.pause-set .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: #ddd; cursor: pointer; font-size: 13px; }
+.pause-set .chip.on { background: rgba(155,123,255,0.3); border-color: #b9a2ff; color: #fff; }
+.notice-toast {
+  position: absolute; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 74px); transform: translateX(-50%);
+  background: rgba(20,16,40,0.88); border: 1px solid rgba(185,162,255,0.5); color: #eee; padding: 8px 14px;
+  border-radius: 10px; font-size: 13px; z-index: 30; pointer-events: none; animation: noticeIn .3s ease-out; max-width: 90vw; text-align: center;
+}
+@keyframes noticeIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+/* 手機橫放（畫面矮）：標題和暫停選單擠進一個畫面 */
+@media (max-height: 500px) and (orientation: landscape) {
+  .title h1 { font-size: 38px; margin: 0 0 2px; }
+  .title-desc { display: none; }
+  .title-inner { max-width: 760px; padding: 6px 0 10px; }
+  .hero-card { padding-top: 8px; padding-bottom: 8px; }
+  .chapter-card { display: none; }
+  .modal { width: min(600px, 100%); padding: 14px 18px; }
+  .modal h2 { font-size: 20px; margin-bottom: 2px; }
+  .modal-col { grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .pause-set { margin-top: 8px; padding-top: 8px; }
+}

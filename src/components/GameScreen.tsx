@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Sim, type SimEvent, type UpgradeChoice } from "../game/core/sim";
 import { CHAPTER_LENGTH } from "../game/data/enemies";
-import type { GameView, HudSnapshot } from "../game/render/GameView";
+import type { GameView, HudSnapshot, Quality } from "../game/render/GameView";
 import { finishRun, formatTime, loadProfile, loadRecords, loadSettings, recordRun, saveSettings, type Records } from "../game/save";
 import { music } from "../audio/music";
 import type { ChestReward } from "../game/core/sim";
@@ -57,6 +57,23 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
   const [fusion, setFusion] = useState<{ name: string; sub: string; n: number } | null>(null);
   const [flash, setFlash] = useState(0);
   const [chest, setChest] = useState<ChestReward[] | null>(null);
+  const [notice, setNotice] = useState<{ text: string; n: number } | null>(null);
+  const [quality, setQualityState] = useState<Quality>(() => loadSettings().quality);
+  const [showFps, setShowFps] = useState(() => loadSettings().showFps);
+  const onNotice = useCallback((text: string) => {
+    setNotice((v) => ({ text, n: (v?.n ?? 0) + 1 }));
+    window.setTimeout(() => setNotice((v) => (v && v.text === text ? null : v)), 4200);
+  }, []);
+  const changeQuality = (q: Quality) => {
+    setQualityState(q);
+    saveSettings({ ...loadSettings(), quality: q });
+    viewRef.current?.setQuality(q);
+  };
+  const toggleFps = () => {
+    const v = !showFps;
+    setShowFps(v);
+    saveSettings({ ...loadSettings(), showFps: v });
+  };
   const touch = typeof window !== "undefined" && matchMedia("(pointer: coarse)").matches;
   const bestEndlessRef = useRef(loadRecords().endlessBest);
 
@@ -141,7 +158,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       .then(({ GameView }) => {
         if (disposed || !hostRef.current) return;
         try {
-          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless, loadProfile().shop, loadSettings().swordTier), { onHud: setHud, onEvent }, sfx);
+          view = new GameView(hostRef.current, new Sim(hero, Math.random, chapter, endless, loadProfile().shop, loadSettings().swordTier), { onHud: setHud, onEvent, onNotice }, sfx, loadSettings().quality);
           viewRef.current = view;
           exposeTest(view);
           setLoading(false);
@@ -157,7 +174,7 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
       viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onEvent, sfx]);
+  }, [onEvent, onNotice, sfx]);
 
   // 暫停狀態同步到畫面
   const overlay = paused || help || !!choices || !!result || !!chest;
@@ -279,7 +296,10 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
               <div className="hud-sub">{endless ? `無盡模式・最佳 ${formatTime(Math.max(bestEndless, h.time))}` : timeLeft > 0 ? `魔王 ${formatTime(timeLeft)} 後現身` : "打倒章末魔王！"}</div>
             </div>
             <div className="hud-right">
-              <div className="hud-kills">☠ {h.kills}</div>
+              <div className="hud-kills">
+                ☠ {h.kills}
+                {showFps && <span className="hud-fps">{h.fps} fps・{h.quality === "high" ? "高" : h.quality === "medium" ? "中" : "低"}</span>}
+              </div>
               <button className="icon-btn" onClick={onToggleMute} aria-label={muted ? "開啟音效" : "靜音"}>
                 {muted ? "🔇" : "🔊"}
               </button>
@@ -422,6 +442,11 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
           <div className="fusion-sub">{fusion.sub}</div>
         </div>
       )}
+      {notice && (
+        <div key={notice.n} className="notice-toast">
+          {notice.text}
+        </div>
+      )}
       {banner && (
         <div className={`banner ${banner.final ? "final" : ""}`}>
           <div className="banner-title">⚠ {banner.text}</div>
@@ -489,6 +514,22 @@ export function GameScreen({ hero, chapter, endless, sfx, muted, onToggleMute, o
               </button>
               <button className="btn ghost" onClick={onExit}>
                 回標題
+              </button>
+            </div>
+            <div className="pause-set">
+              <span>畫質</span>
+              <div className="chips">
+                {(["auto", "high", "medium", "low"] as Quality[]).map((q) => (
+                  <button key={q} className={`chip ${quality === q ? "on" : ""}`} onClick={() => changeQuality(q)}>
+                    {q === "auto" ? "自動" : q === "high" ? "高" : q === "medium" ? "中" : "低"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pause-set">
+              <span>顯示每秒格數</span>
+              <button className={`toggle ${showFps ? "on" : ""}`} onClick={toggleFps}>
+                {showFps ? "開" : "關"}
               </button>
             </div>
           </div>

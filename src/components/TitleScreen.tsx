@@ -7,7 +7,7 @@ import { SPELL_BY_ID } from "../game/data/magic";
 import { CHAPTERS, CHAPTER_ORDER, type ChapterId } from "../game/data/chapters";
 import { HelpModal } from "./HelpModal";
 
-export const VERSION = "0.5.1（第五階段＋御劍）";
+export const VERSION = "0.6.0（第六階段）";
 
 export function TitleScreen({ hero, chapter, endless, onStart }: { hero: HeroId; chapter: ChapterId; endless: boolean; onStart: (h: HeroId, c: ChapterId, endless: boolean) => void }) {
   const [help, setHelp] = useState(false);

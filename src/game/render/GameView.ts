@@ -32,6 +32,7 @@ export interface HudSnapshot {
   weapons: { id: string; level: number }[];
   enemies: number;
   fps: number;
+  quality: QualityLevel;
   spells: { id: SpellId; cd: number; max: number }[];
   combo: { id: SpellId; left: number; window: number } | null;
   sand: number;
@@ -45,6 +46,19 @@ export interface HudSnapshot {
 export interface ViewCallbacks {
   onHud: (h: HudSnapshot) => void;
   onEvent: (e: SimEvent) => void;
+  /** 小提示（例如自動降低畫質） */
+  onNotice?: (text: string) => void;
+}
+
+export type Quality = "auto" | "high" | "medium" | "low";
+export type QualityLevel = "high" | "medium" | "low";
+export const QUALITY_NAME: Record<QualityLevel, string> = { high: "高", medium: "中", low: "低" };
+
+/** 自動畫質的起點：手機小螢幕從「中」開始 */
+function guessQuality(): QualityLevel {
+  const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+  const small = Math.min(window.screen?.width ?? 1200, window.screen?.height ?? 800) < 900;
+  return coarse && small ? "medium" : "high";
 }
 
 const MAX_ENEMY = 380;
@@ -131,6 +145,10 @@ export class GameView {
   private fpsFrames = 0;
   private fpsTime = 0;
   private fps = 60;
+  private qualitySetting: Quality = "auto";
+  quality: QualityLevel = "high";
+  private slowWindows = 0;
+  private fpsWarmup = 4;
   private keys = new Set<string>();
   private stick = { x: 0, y: 0 };
   private resizeObs: ResizeObserver;
@@ -149,12 +167,11 @@ export class GameView {
     sim: Sim,
     private cb: ViewCallbacks,
     private sfx: Sfx,
+    quality: Quality = "auto",
   ) {
     this.sim = sim;
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     this.renderer = renderer;
-    const mobile = matchMedia("(pointer: coarse)").matches;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.6 : 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -169,7 +186,6 @@ export class GameView {
     this.scene.add(this.hemi, this.ambient);
     const moon = new THREE.DirectionalLight(0xc6d0ff, 1.7);
     moon.castShadow = true;
-    moon.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
     const sc = moon.shadow.camera;
     sc.left = -26;
     sc.right = 26;
@@ -180,6 +196,8 @@ export class GameView {
     moon.shadow.bias = -0.0008;
     this.moon = moon;
     this.scene.add(moon, moon.target);
+    this.qualitySetting = quality;
+    this.applyQuality(quality === "auto" ? guessQuality() : quality, true);
     this.map = this.loadMap(sim.chapter);
 
     // 法師
@@ -679,6 +697,59 @@ export class GameView {
     return [x * rx + y * fx, x * rz + y * fz];
   }
 
+  // ───────── 畫質 ─────────
+  setQuality(q: Quality): void {
+    this.qualitySetting = q;
+    this.slowWindows = 0;
+    this.fpsWarmup = 3;
+    this.applyQuality(q === "auto" ? guessQuality() : q);
+  }
+
+  private applyQuality(level: QualityLevel, first = false): void {
+    const prevShadow = this.renderer.shadowMap.enabled;
+    this.quality = level;
+    const dpr = window.devicePixelRatio || 1;
+    this.renderer.setPixelRatio(level === "high" ? Math.min(dpr, 2) : level === "medium" ? Math.min(dpr, 1.5) : 1);
+    const shadows = level !== "low";
+    this.renderer.shadowMap.enabled = shadows;
+    this.moon.castShadow = shadows;
+    const size = level === "high" ? 2048 : 1024;
+    if (this.moon.shadow.mapSize.x !== size) {
+      this.moon.shadow.mapSize.set(size, size);
+      this.moon.shadow.map?.dispose();
+      this.moon.shadow.map = null;
+    }
+    // 開關陰影後材質要重新編譯
+    if (!first && prevShadow !== shadows) {
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (!m) return;
+        (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true));
+      });
+    }
+    this.particles.scale = level === "high" ? 1 : level === "medium" ? 0.7 : 0.4;
+    if (!first) this.resize();
+  }
+
+  /** 每 2 秒看一次每秒格數；自動畫質時連續太卡就往下調一級 */
+  private checkSlow(): void {
+    if (document.hidden) return;
+    if (this.fpsWarmup > 0) {
+      this.fpsWarmup -= 2;
+      return;
+    }
+    if (this.qualitySetting !== "auto" || this.paused || this.sim.status !== "running" || this.quality === "low") return;
+    if (this.fps < 38) this.slowWindows += 1;
+    else this.slowWindows = 0;
+    if (this.slowWindows >= 2) {
+      this.slowWindows = 0;
+      this.fpsWarmup = 4;
+      const next: QualityLevel = this.quality === "high" ? "medium" : "low";
+      this.applyQuality(next);
+      this.cb.onNotice?.(`畫面有點卡，已自動把畫質調到「${QUALITY_NAME[next]}」`);
+    }
+  }
+
   // ───────── 版面 ─────────
   private resize(): void {
     const w = this.container.clientWidth || 1;
@@ -737,16 +808,19 @@ export class GameView {
   // ───────── 每幀 ─────────
   private frame = (now: number) => {
     this.raf = requestAnimationFrame(this.frame);
-    const raw = Math.min(0.1, (now - this.last) / 1000);
+    const real = Math.max(0, (now - this.last) / 1000);
+    const raw = Math.min(0.1, real);
     this.last = now;
     const dt = Math.min(raw, 0.05);
     this.time += raw;
     this.fpsFrames++;
-    this.fpsTime += raw;
-    if (this.fpsTime >= 1) {
+    // 量每秒格數要用真實時間（切到背景回來的大空檔不算）
+    if (real < 1) this.fpsTime += real;
+    if (this.fpsTime >= 2) {
       this.fps = Math.round(this.fpsFrames / this.fpsTime);
       this.fpsFrames = 0;
       this.fpsTime = 0;
+      this.checkSlow();
     }
 
     const sim = this.sim;
@@ -803,6 +877,7 @@ export class GameView {
       weapons,
       enemies: this.sim.enemies.length,
       fps: this.fps,
+      quality: this.quality,
       spells: HEROES[p.hero].skills.map((id) => ({ id, cd: p.spellCd[id], max: cdMax[id] })),
       combo: p.lastSpell && this.sim.time - p.lastSpell.at < s.fusionWindow ? { id: p.lastSpell.id, left: s.fusionWindow - (this.sim.time - p.lastSpell.at), window: s.fusionWindow } : null,
       sand: p.sand,
